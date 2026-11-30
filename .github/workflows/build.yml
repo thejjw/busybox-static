@@ -85,7 +85,7 @@ jobs:
             echo "BusyBox is GPLv2. The corresponding source is https://busybox.net/downloads/busybox-$VERSION.tar.bz2"
             echo '(sha256 in build-info.txt), built unmodified with `make defconfig` plus `CONFIG_STATIC=y`, `tc` applet off.'
           } > notes.md
-          gh release create "v$VERSION" busybox-*-linux-musl.tar.gz SHA256SUMS \
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" busybox-*-linux-musl.tar.gz SHA256SUMS \
             --title "BusyBox $VERSION (static musl)" \
             --notes-file notes.md \
             --target "$GITHUB_SHA"
