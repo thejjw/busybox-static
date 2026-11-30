@@ -20,7 +20,7 @@ TARBALL="busybox-$VERSION.tar.bz2"
 # Denis Vlasenko <vda.linux@googlemail.com>, the key that signs the releases.
 SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
 
-apk add --no-cache build-base gnupg xz >/dev/null
+apk add --no-cache build-base gnupg xz linux-headers >/dev/null
 
 WORK="$(mktemp -d)"
 cd "$WORK"
@@ -42,11 +42,18 @@ gpg --batch --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null | grep 
 tar -xjf "$TARBALL"
 cd "busybox-$VERSION"
 
-# Default config (most applets), linked statically.
+# Default config (most applets), linked statically. tc is dropped: current
+# kernel headers no longer carry the CBQ definitions its code uses.
 make defconfig >/dev/null
-sed -i 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' .config
+sed -i -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
+       -e 's/^CONFIG_TC=y$/# CONFIG_TC is not set/' .config
 grep -q '^CONFIG_STATIC=y$' .config
-make -j"$(nproc)" >"$WORK/build.log" 2>&1 || { tail -50 "$WORK/build.log"; exit 1; }
+grep -q '^# CONFIG_TC is not set$' .config
+make -j"$(nproc)" >"$WORK/build.log" 2>&1 || {
+    grep -n -B3 -A8 -E 'error:|[Ee]rror [0-9]' "$WORK/build.log" | tail -60
+    tail -15 "$WORK/build.log"
+    exit 1
+}
 strip -s busybox
 
 # Smoke tests: version, the applets the extraction guides rely on, static
@@ -56,7 +63,12 @@ APPLETS="$(./busybox --list)"
 for applet in tar unxz xz gzip gunzip ash sh wget; do
     echo "$APPLETS" | grep -qx "$applet" || { echo "applet missing: $applet" >&2; exit 1; }
 done
-readelf -d busybox 2>&1 | grep -q 'There is no dynamic section'
+# Static: Alpine links CONFIG_STATIC=y as a static PIE, so the binary has a
+# dynamic section but must name no interpreter and need no shared library.
+if readelf -d busybox | grep -q '(NEEDED)' || readelf -l busybox | grep -q INTERP; then
+    echo "busybox is not fully static" >&2
+    exit 1
+fi
 mkdir -p sample/src sample/out-j sample/out-f sample/out-p
 echo "busybox $VERSION $ARCH" >sample/src/hello.txt
 head -c 300000 /dev/urandom >sample/src/random.bin
@@ -82,7 +94,7 @@ install -m 644 LICENSE "$WORK/$NAME/LICENSE"
     echo "source: $SRC/$TARBALL"
     echo "source sha256: $(sha256sum "$WORK/$TARBALL" | cut -d' ' -f1)"
     echo "source signature: $SIGNER (Denis Vlasenko)"
-    echo "config: defconfig with CONFIG_STATIC=y, see config"
+    echo "config: defconfig with CONFIG_STATIC=y, tc off; see config"
     echo "applets: $(echo "$APPLETS" | wc -l)"
     echo "musl: $(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ {print $1; exit}') (Alpine $(cat /etc/alpine-release))"
     echo "gcc: $(gcc -dumpfullversion)"

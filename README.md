@@ -41,10 +41,11 @@ compiling:
    keyserver.ubuntu.com; no keyserver is contacted during the build.
 
 It then builds with `make defconfig` plus `CONFIG_STATIC=y` in an Alpine
-container and smoke-tests the result: the version banner, the applets
-listed in `build.sh`, static linking (`readelf -d`), and a `tar.xz` round
-trip through `tar -xJf`, `tar -xf`, and `unxz | tar`. Each architecture is
-built and tested on a native runner.
+container, with the `tc` applet turned off because current kernel headers
+no longer carry the CBQ definitions it uses, and smoke-tests the result:
+the version banner, the applets listed in `build.sh`, static linking
+(`readelf -d`), and a `tar.xz` round trip through `tar -xJf`, `tar -xf`,
+and `unxz | tar`. Each architecture is built and tested on a native runner.
 
 ## Build a new BusyBox release
 
