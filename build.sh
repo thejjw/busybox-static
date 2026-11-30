@@ -6,16 +6,17 @@
 #
 # usage: build.sh <version>
 #
-# Before compiling, the tarball must pass three checks: its hash equals the
-# sum busybox.net publishes beside it, that sum is pinned in ./sha256sums,
-# and its PGP signature verifies against the maintainer key in
-# ./busybox-signing-key.asc. Nothing here talks to a keyserver.
+# Before compiling, the tarball must pass two checks kept in this repository:
+# its SHA-256 equals the line pinned in ./sha256sums, and its PGP signature
+# (./sigs/) verifies against the maintainer key in ./busybox-signing-key.asc.
+# Nothing here talks to a keyserver.
 set -eu
 
 VERSION="${1:?usage: build.sh <version>}"
 ARCH="$(uname -m)"
 TOP="$(pwd)"
 SRC="https://busybox.net/downloads"
+DEBIAN="https://deb.debian.org/debian/pool/main/b/busybox"
 TARBALL="busybox-$VERSION.tar.bz2"
 # Denis Vlasenko <vda.linux@googlemail.com>, the key that signs the releases.
 SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
@@ -24,20 +25,24 @@ apk add --no-cache build-base gnupg xz linux-headers >/dev/null
 
 WORK="$(mktemp -d)"
 cd "$WORK"
-wget -q "$SRC/$TARBALL" "$SRC/$TARBALL.sha256" "$SRC/$TARBALL.sig"
 
-# 1. The hash published beside the tarball.
-sha256sum -c "$TARBALL.sha256"
-# 2. The same hash pinned in this repository: a new version is built only
-#    after its published sum is added here.
+# The tarball from busybox.net, or Debian's copy of the same pristine
+# upstream file when busybox.net does not answer. The pinned hash and
+# signature below hold whichever source served it.
+wget -q -T 30 "$SRC/$TARBALL" 2>/dev/null \
+    || wget -q -T 30 -O "$TARBALL" "$DEBIAN/busybox_$VERSION.orig.tar.bz2"
+
+# 1. The hash pinned in ./sha256sums, the sum busybox.net publishes beside
+#    the tarball: a new version is built only after it is listed there.
 grep -q -F "  $TARBALL" "$TOP/sha256sums" || {
     echo "$TARBALL is not pinned in sha256sums; add its published hash there first." >&2
     exit 1
 }
 grep -F "  $TARBALL" "$TOP/sha256sums" | sha256sum -c -
-# 3. The PGP signature, against the pinned maintainer key.
+# 2. The maintainer's signature, pinned beside the hash in ./sigs/.
 gpg --batch --import "$TOP/busybox-signing-key.asc" 2>/dev/null
-gpg --batch --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER "
+gpg --batch --status-fd 1 --verify "$TOP/sigs/$TARBALL.sig" "$TARBALL" 2>/dev/null \
+    | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER "
 
 tar -xjf "$TARBALL"
 cd "busybox-$VERSION"
