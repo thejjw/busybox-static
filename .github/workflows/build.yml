@@ -1,0 +1,91 @@
+# Builds static musl BusyBox for x86_64 and aarch64 and publishes the
+# binaries as a GitHub release. Push a tag named v<version> to run it, or
+# start it by hand with a version (publish off = build only). Nothing runs
+# on a schedule: a new BusyBox release is built when its published hash is
+# added to sha256sums and the tag is pushed.
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: BusyBox version to build (example: 1.38.0)
+        required: true
+      publish:
+        description: Create the GitHub release and its tag v<version>
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test in Alpine
+        env:
+          REF: ${{ inputs.version || github.ref_name }}
+        run: |
+          VERSION="${REF#v}"
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          docker run --rm \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
+            -v "$PWD:/w" -w /w alpine:3.24 \
+            sh build.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: busybox-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: busybox-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.version || github.ref_name }}
+        run: |
+          VERSION="${REF#v}"
+          cd dist
+          ls -l
+          sha256sum busybox-*-linux-musl.tar.gz > SHA256SUMS
+          {
+            echo "Static musl builds of BusyBox $VERSION for Linux, built from the official"
+            echo "release tarball (hash and PGP signature verified in CI) with Alpine's toolchain."
+            echo 'Each .tar.gz holds one directory with `busybox`, its `config`, `build-info.txt`, and the BusyBox license.'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+            echo
+            echo 'Check with `sha256sum -c SHA256SUMS`; extract with `tar -xzf <file>`.'
+            echo "BusyBox is GPLv2. The corresponding source is https://busybox.net/downloads/busybox-$VERSION.tar.bz2"
+            echo '(sha256 in build-info.txt), built unmodified with `make defconfig` plus `CONFIG_STATIC=y`.'
+          } > notes.md
+          gh release create "v$VERSION" busybox-*-linux-musl.tar.gz SHA256SUMS \
+            --title "BusyBox $VERSION (static musl)" \
+            --notes-file notes.md \
+            --target "$GITHUB_SHA"

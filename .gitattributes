@@ -1,0 +1,2 @@
+# Repository files use LF: build.sh runs in a Linux container.
+* text=auto eol=lf

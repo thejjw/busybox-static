@@ -1,0 +1,95 @@
+#!/bin/sh
+# Builds one static musl BusyBox binary from the official release tarball,
+# smoke-tests it, and packs it as dist/busybox-<version>-<arch>-linux-musl.tar.gz.
+# Meant to run inside an Alpine container (see .github/workflows/build.yml):
+# Alpine's libc is musl, so CONFIG_STATIC=y gives a fully static binary.
+#
+# usage: build.sh <version>
+#
+# Before compiling, the tarball must pass three checks: its hash equals the
+# sum busybox.net publishes beside it, that sum is pinned in ./sha256sums,
+# and its PGP signature verifies against the maintainer key in
+# ./busybox-signing-key.asc. Nothing here talks to a keyserver.
+set -eu
+
+VERSION="${1:?usage: build.sh <version>}"
+ARCH="$(uname -m)"
+TOP="$(pwd)"
+SRC="https://busybox.net/downloads"
+TARBALL="busybox-$VERSION.tar.bz2"
+# Denis Vlasenko <vda.linux@googlemail.com>, the key that signs the releases.
+SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
+
+apk add --no-cache build-base gnupg xz >/dev/null
+
+WORK="$(mktemp -d)"
+cd "$WORK"
+wget -q "$SRC/$TARBALL" "$SRC/$TARBALL.sha256" "$SRC/$TARBALL.sig"
+
+# 1. The hash published beside the tarball.
+sha256sum -c "$TARBALL.sha256"
+# 2. The same hash pinned in this repository: a new version is built only
+#    after its published sum is added here.
+grep -q -F "  $TARBALL" "$TOP/sha256sums" || {
+    echo "$TARBALL is not pinned in sha256sums; add its published hash there first." >&2
+    exit 1
+}
+grep -F "  $TARBALL" "$TOP/sha256sums" | sha256sum -c -
+# 3. The PGP signature, against the pinned maintainer key.
+gpg --batch --import "$TOP/busybox-signing-key.asc" 2>/dev/null
+gpg --batch --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER "
+
+tar -xjf "$TARBALL"
+cd "busybox-$VERSION"
+
+# Default config (most applets), linked statically.
+make defconfig >/dev/null
+sed -i 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' .config
+grep -q '^CONFIG_STATIC=y$' .config
+make -j"$(nproc)" >"$WORK/build.log" 2>&1 || { tail -50 "$WORK/build.log"; exit 1; }
+strip -s busybox
+
+# Smoke tests: version, the applets the extraction guides rely on, static
+# linking, and a tar.xz round trip through every form those guides use.
+./busybox | head -1 | grep -q "v$VERSION"
+APPLETS="$(./busybox --list)"
+for applet in tar unxz xz gzip gunzip ash sh wget; do
+    echo "$APPLETS" | grep -qx "$applet" || { echo "applet missing: $applet" >&2; exit 1; }
+done
+readelf -d busybox 2>&1 | grep -q 'There is no dynamic section'
+mkdir -p sample/src sample/out-j sample/out-f sample/out-p
+echo "busybox $VERSION $ARCH" >sample/src/hello.txt
+head -c 300000 /dev/urandom >sample/src/random.bin
+tar -C sample/src -cf sample/sample.tar .
+xz -k sample/sample.tar
+./busybox tar -xJf sample/sample.tar.xz -C sample/out-j
+./busybox tar -xf sample/sample.tar.xz -C sample/out-f
+./busybox unxz -c sample/sample.tar.xz | ./busybox tar -x -C sample/out-p
+for d in out-j out-f out-p; do
+    cmp sample/src/hello.txt "sample/$d/hello.txt"
+    cmp sample/src/random.bin "sample/$d/random.bin"
+done
+
+# The artifact: one directory holding the binary, its config, the build
+# facts, and the BusyBox license, packed as .tar.gz so a plain tar opens it.
+NAME="busybox-$VERSION-$ARCH-linux-musl"
+mkdir -p "$WORK/$NAME"
+install -m 755 busybox "$WORK/$NAME/busybox"
+install -m 644 .config "$WORK/$NAME/config"
+install -m 644 LICENSE "$WORK/$NAME/LICENSE"
+{
+    echo "BusyBox $VERSION, static musl build for Linux $ARCH"
+    echo "source: $SRC/$TARBALL"
+    echo "source sha256: $(sha256sum "$WORK/$TARBALL" | cut -d' ' -f1)"
+    echo "source signature: $SIGNER (Denis Vlasenko)"
+    echo "config: defconfig with CONFIG_STATIC=y, see config"
+    echo "applets: $(echo "$APPLETS" | wc -l)"
+    echo "musl: $(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ {print $1; exit}') (Alpine $(cat /etc/alpine-release))"
+    echo "gcc: $(gcc -dumpfullversion)"
+    echo "built (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "builder: ${GITHUB_SERVER_URL:-local}/${GITHUB_REPOSITORY:-} ${GITHUB_RUN_ID:+run $GITHUB_RUN_ID}"
+} >"$WORK/$NAME/build-info.txt"
+mkdir -p "$TOP/dist"
+tar -czf "$TOP/dist/$NAME.tar.gz" -C "$WORK" "$NAME"
+if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$TOP/dist"; fi
+echo "built dist/$NAME.tar.gz"
