@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: BusyBox version to build (example: 1.38.0)
+        description: "BusyBox version to build (example: 1.38.0)"
         required: true
       publish:
-        description: Create the GitHub release and its tag v<version>
+        description: "Create the GitHub release and its tag v<version>"
         type: boolean
         default: false
 
