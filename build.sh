@@ -1,73 +1,115 @@
 #!/bin/sh
 # Builds one static musl BusyBox binary from the official release tarball kept
-# in this repository (sources/), smoke-tests it, and packs it as
-# dist/busybox-<version>-<arch>-linux-musl.tar.gz.
-# Meant to run inside an Alpine container (see .github/workflows/build.yml):
-# Alpine's libc is musl, so CONFIG_STATIC=y gives a fully static binary.
+# in this repository (sources/), generates its reference documentation from the
+# same build, checks the hand-written docs page against the binary, and packs
+# everything as dist/busybox-<version>-<arch>-linux-musl.tar.gz. Meant to run
+# inside an Alpine container (see .github/workflows/build.yml): Alpine's libc
+# is musl, so CONFIG_STATIC=y gives a fully static binary.
 #
-# usage: build.sh <version>
+# usage: build.sh <version>               build
+#        BOOTSTRAP=1 build.sh <version>   print the hand-fixed constants below
+#                                         for this architecture, then exit 1
 #
-# Before compiling, the tarball must pass two checks, so nobody has to trust
-# whoever committed it: its SHA-256 equals the line pinned in ./sha256sums
-# (the sum busybox.net publishes), and its PGP signature (./sigs/) verifies
-# against the maintainer key in ./busybox-signing-key.asc. The signature is
-# the gate: a swapped tarball cannot be signed with that key. Nothing here
-# talks to a keyserver.
+# Source checks before compiling, so nobody has to trust whoever committed the
+# tarball: its SHA-256 equals the line pinned in ./sha256sums (the sum
+# busybox.net publishes) and its PGP signature (./sigs/) verifies against the
+# maintainer key in ./busybox-signing-key.asc. The signature is the gate: a
+# swapped tarball cannot be signed with that key. Nothing talks to a keyserver.
 set -eu
 
 VERSION="${1:?usage: build.sh <version>}"
 ARCH="$(uname -m)"
-TOP="$(pwd)"
+REPO="$(pwd)"                   # the repository root, mounted at /w
 SRC="https://busybox.net/downloads"
 TARBALL="busybox-$VERSION.tar.bz2"
 # Denis Vlasenko <vda.linux@googlemail.com>, the key that signs the releases.
 SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
+BOOTSTRAP="${BOOTSTRAP:-0}"
+COMMIT="${DOCS_COMMIT:-unknown}"            # commit this build comes from
+BINARY_COMMIT="${DOCS_BINARY_COMMIT:-}"     # fallback path only: commit of the published binaries
+ARCH_ID="$(printf '%s\n' "$ARCH" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')"
 
-apk add --no-cache build-base gnupg xz linux-headers >/dev/null
+# ---- hand-fixed constants -------------------------------------------------
+# Printed by `BOOTSTRAP=1 sh build.sh <version>` (see README.md, "Constants").
+# NOUSAGE: applets that are in `busybox --list` but have no usage text, so no
+# entry in the generated reference; they answer "No help available" to
+# `busybox --help NAME`. `[` and `[[` have no entry either (upstream's
+# generator only headings names that start with a lowercase letter, and in
+# 1.38.0 they share test's NOUSAGE entry, so they too answer "No help
+# available"); the "No entry:" paragraph of docs/README.md lists them with the
+# NOUSAGE names.
+NOUSAGE="ascii dnsdomainname egrep false fgrep linux32 linux64 linuxrc lsscsi lsusb pipe_progress test tree true"
+# =head1 sequence of the assembled busybox.pod, in order.
+HEAD1="NAME SYNTAX DESCRIPTION USAGE COMMON OPTIONS VERSION COMMANDS COMMAND DESCRIPTIONS LIBC NSS MAINTAINER AUTHORS"
+# Lower bound for the number of option lines (indent + "-") in BusyBox.txt
+# (1533 observed); catches a reflow of the usage text.
+MIN_OPTION_LINES=1500
+# Link-map inventory per architecture: what the final link loaded from Alpine
+# packages, as "owning-package-version:file" (the -rN revision stripped).
+INVENTORY_LOADED_X86_64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
+INVENTORY_INCLUDED_X86_64="musl-dev-1.2.6:libc.a"
+INVENTORY_LOADED_AARCH64=""
+INVENTORY_INCLUDED_AARCH64=""
+# ---------------------------------------------------------------------------
+
+die() { echo "build.sh: $*" >&2; exit 1; }
+
+eval "EXPECTED_LOADED=\"\${INVENTORY_LOADED_$ARCH_ID:-}\""
+eval "EXPECTED_INCLUDED=\"\${INVENTORY_INCLUDED_$ARCH_ID:-}\""
+
+apk add --no-cache build-base gnupg xz linux-headers perl >/dev/null
 
 WORK="$(mktemp -d)"
 cd "$WORK"
-[ -f "$TOP/sources/$TARBALL" ] || {
+
+# 1. The source: the tarball shipped in this repository, checked against the
+#    published hash and the maintainer's signature before anything else.
+[ -f "$REPO/sources/$TARBALL" ] || {
     echo "sources/$TARBALL is missing; add the upstream tarball first." >&2
     exit 1
 }
-cp "$TOP/sources/$TARBALL" .
-
-# 1. The hash pinned in ./sha256sums, the sum busybox.net publishes beside
-#    the tarball: a new version is built only after it is listed there.
-grep -q -F "  $TARBALL" "$TOP/sha256sums" || {
+cp "$REPO/sources/$TARBALL" .
+grep -q -F "  $TARBALL" "$REPO/sha256sums" || {
     echo "$TARBALL is not pinned in sha256sums; add its published hash there first." >&2
     exit 1
 }
-grep -F "  $TARBALL" "$TOP/sha256sums" | sha256sum -c -
-# 2. The maintainer's signature, pinned beside the hash in ./sigs/.
-gpg --batch --import "$TOP/busybox-signing-key.asc" 2>/dev/null
-gpg --batch --status-fd 1 --verify "$TOP/sigs/$TARBALL.sig" "$TARBALL" 2>/dev/null \
+grep -F "  $TARBALL" "$REPO/sha256sums" | sha256sum -c -
+gpg --batch --import "$REPO/busybox-signing-key.asc" 2>/dev/null
+gpg --batch --status-fd 1 --verify "$REPO/sigs/$TARBALL.sig" "$TARBALL" 2>/dev/null \
     | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER "
 
 tar -xjf "$TARBALL"
 cd "busybox-$VERSION"
 
-# Default config (most applets), linked statically. tc is dropped: current
-# kernel headers no longer carry the CBQ definitions its code uses.
+# 2. Default config (most applets), linked statically. tc is dropped: current
+#    kernel headers no longer carry the CBQ definitions its code uses.
+#    KCONFIG_NOTIMESTAMP is deliberately not set: it would also empty the
+#    build date in the binary's banner.
 make defconfig >/dev/null
 sed -i -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
        -e 's/^CONFIG_TC=y$/# CONFIG_TC is not set/' .config
 grep -q '^CONFIG_STATIC=y$' .config
 grep -q '^# CONFIG_TC is not set$' .config
+# trylink writes the link map of the final link; it is deleted first so a stale
+# one can never be mistaken for this build's (mtimes cannot tell: map and
+# binary land in the same second).
+rm -f busybox_unstripped.map
 make -j"$(nproc)" >"$WORK/build.log" 2>&1 || {
     grep -n -B3 -A8 -E 'error:|[Ee]rror [0-9]' "$WORK/build.log" | tail -60
     tail -15 "$WORK/build.log"
     exit 1
 }
 strip -s busybox
+[ -s busybox_unstripped.map ] && grep -q 'OUTPUT(busybox_unstripped' busybox_unstripped.map \
+    || die "busybox_unstripped.map is missing or not from this link"
 
-# Smoke tests: version, the applets the extraction guides rely on, static
-# linking, and a tar.xz round trip through every form those guides use.
-./busybox | head -1 | grep -q "v$VERSION"
-APPLETS="$(./busybox --list)"
-for applet in tar unxz xz gzip gunzip ash sh wget; do
-    echo "$APPLETS" | grep -qx "$applet" || { echo "applet missing: $applet" >&2; exit 1; }
+# 3. Smoke tests: banner (with its build date), applets, static linking.
+./busybox | head -1 | grep -F -q "BusyBox v$VERSION ("
+./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION"' \([0-9]{4}-'
+./busybox --list >"$WORK/list.txt"
+APPLETS="$(cat "$WORK/list.txt")"
+for applet in tar unxz xz gzip gunzip ash sh wget less; do
+    grep -F -q -x "$applet" "$WORK/list.txt" || { echo "applet missing: $applet" >&2; exit 1; }
 done
 # Static: Alpine links CONFIG_STATIC=y as a static PIE, so the binary has a
 # dynamic section but must name no interpreter and need no shared library.
@@ -75,39 +117,400 @@ if readelf -d busybox | grep -q '(NEEDED)' || readelf -l busybox | grep -q INTER
     echo "busybox is not fully static" >&2
     exit 1
 fi
-mkdir -p sample/src sample/out-j sample/out-f sample/out-p
-echo "busybox $VERSION $ARCH" >sample/src/hello.txt
-head -c 300000 /dev/urandom >sample/src/random.bin
-tar -C sample/src -cf sample/sample.tar .
-xz -k sample/sample.tar
-./busybox tar -xJf sample/sample.tar.xz -C sample/out-j
-./busybox tar -xf sample/sample.tar.xz -C sample/out-f
-./busybox unxz -c sample/sample.tar.xz | ./busybox tar -x -C sample/out-p
-for d in out-j out-f out-p; do
-    cmp sample/src/hello.txt "sample/$d/hello.txt"
-    cmp sample/src/random.bin "sample/$d/random.bin"
+
+# 4. Reference documentation, generated from this build so it lists exactly
+#    the applets and options this binary has.
+[ -x applets/usage_pod ] || die "applets/usage_pod was not built"
+applets/usage_pod >"$WORK/usage.pod"
+[ -s "$WORK/usage.pod" ] || die "usage_pod printed nothing"
+if [ -n "$BINARY_COMMIT" ]; then
+    DATE="$(date -u +%Y-%m-%d)"
+else
+    DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)"
+fi
+[ "$(grep -c -x '=head1 COMMANDS' docs/busybox_header.pod)" -eq 1 ] || die "=head1 COMMANDS not found exactly once in busybox_header.pod"
+awk '$0 == "=head1 COMMANDS" { f = 1 } { if (f) print > "header-tail.pod"; else print > "header-head.pod" }' docs/busybox_header.pod
+{
+    cat header-head.pod
+    echo
+    echo "=head1 VERSION"
+    echo
+    if [ -n "$BINARY_COMMIT" ]; then
+        echo "This reference was generated by commit $COMMIT for the BusyBox $VERSION binaries built from commit $BINARY_COMMIT."
+    else
+        echo "This reference describes BusyBox $VERSION as built by thejjw/busybox-static from commit $COMMIT ($DATE): upstream defconfig, static musl, without tc."
+    fi
+    echo
+    echo "BusyBox is licensed under GPL version 2; see LICENSE in the release archive or L<https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>."
+    echo
+    cat header-tail.pod
+    echo
+    # Single "$": the Makefile writes "$$" for make's sake. The newline keeps
+    # "Options:" style lines from being reflowed into the paragraph below.
+    sed 's/^[A-Za-z][A-Za-z ]*[a-z]:$/&\n/' "$WORK/usage.pod"
+    echo
+    cat docs/busybox_footer.pod
+} >"$WORK/busybox.pod"
+podchecker -warnings "$WORK/busybox.pod" || die "podchecker reported errors"
+# POD errors are fatal for both converters that can make them so; outputs are
+# written to temporary files and moved into place only on success.
+export SOURCE_DATE_EPOCH="${DOCS_DATE_EPOCH:-$(date +%s)}"
+pod2text --quotes=none --errors=die "$WORK/busybox.pod" >"$WORK/BusyBox.txt.tmp"
+pod2man --quotes=none --name=BUSYBOX --section=1 --center=busybox \
+    --release="version $VERSION" --errors=die "$WORK/busybox.pod" >"$WORK/busybox.1.tmp"
+mkdir -p "$WORK/pod2html"
+pod2html --cachedir="$WORK/pod2html" --title="BusyBox $VERSION" \
+    "$WORK/busybox.pod" >"$WORK/BusyBox.html.tmp" 2>"$WORK/pod2html.log" || {
+    cat "$WORK/pod2html.log"; die "pod2html failed"; }
+unset SOURCE_DATE_EPOCH
+# pod2html inserts the builder's configured perladmin address; drop it.
+grep -v '<link rev="made"' "$WORK/BusyBox.html.tmp" >"$WORK/BusyBox.html" && mv -f "$WORK/BusyBox.html" "$WORK/BusyBox.html.tmp"
+mv "$WORK/BusyBox.txt.tmp" "$WORK/BusyBox.txt"
+mv "$WORK/busybox.1.tmp" "$WORK/busybox.1"
+mv "$WORK/BusyBox.html.tmp" "$WORK/BusyBox.html"
+
+for f in BusyBox.txt busybox.1 BusyBox.html; do
+    [ -s "$WORK/$f" ] || die "$f is empty"
+    grep -F -q 'POD ERRORS' "$WORK/$f" && die "$f contains POD ERRORS"
+    [ "$(LC_ALL=C tr -d '\000-\177' <"$WORK/$f" | wc -c)" -eq 0 ] || die "$f is not ASCII"
+    [ "$(tr -dc '\r' <"$WORK/$f" | wc -c)" -eq 0 ] || die "$f contains CR"
+done
+if [ "$BOOTSTRAP" = 1 ]; then
+    echo "HEAD1=\"$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' ' ' | sed 's/ $//')\""
+    echo "MIN_OPTION_LINES observed: $(grep -c -E '^ +-' "$WORK/BusyBox.txt") (set a lower bound)"
+else
+    [ -n "$HEAD1" ] || die "HEAD1 constant is empty; run BOOTSTRAP=1"
+    [ "$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' ' ' | sed 's/ $//')" = "$HEAD1" ] \
+        || die "=head1 sequence differs from the HEAD1 constant"
+    [ "$MIN_OPTION_LINES" -gt 0 ] || die "MIN_OPTION_LINES constant is unset; run BOOTSTRAP=1"
+    [ "$(grep -c -E '^ +-' "$WORK/BusyBox.txt")" -ge "$MIN_OPTION_LINES" ] \
+        || die "BusyBox.txt has fewer option lines than MIN_OPTION_LINES (reflowed?)"
+fi
+grep -F -q "version $VERSION" "$WORK/busybox.1" && grep -E -q '^\.TH BUSYBOX 1 ' "$WORK/busybox.1" \
+    || die "busybox.1 lacks the version in its .TH line"
+grep -q -x 'VERSION' "$WORK/BusyBox.txt" || die "BusyBox.txt has no VERSION heading"
+# Upstream's sed newline (above) keeps the applet list apart from this sentence;
+# without it the list is reflowed into the sentence and option lines drop.
+grep -E -q '^ *Currently available applets include:$' "$WORK/BusyBox.txt" \
+    || die "BusyBox.txt: the applet list is reflowed into the 'Currently available applets include:' sentence"
+grep -F -q "$VERSION" "$WORK/BusyBox.txt" || die "BusyBox.txt does not name the version"
+[ "$(tr -dc '\010' <"$WORK/BusyBox.txt" | wc -c)" -eq 0 ] || die "BusyBox.txt contains overstrike bytes"
+# The VERSION section sits before COMMANDS: the "Currently available applets
+# include:" sentence must be followed by the applet list, never by VERSION.
+awk '/^ *Currently available applets include:$/ { getline; getline; if ($0 ~ /^ *VERSION$/) exit 1 }' "$WORK/BusyBox.txt" \
+    || die "the VERSION section landed inside COMMANDS, before the applet list"
+grep -F -q "<title>BusyBox $VERSION</title>" "$WORK/BusyBox.html" || die "BusyBox.html title lacks the version"
+grep -q -E '<h[1-6][^>]*>VERSION' "$WORK/BusyBox.html" || die "BusyBox.html has no VERSION heading"
+
+# 5. The reference must list exactly the applets the binary has.
+sed -n 's/^=head2 //p' "$WORK/usage.pod" >"$WORK/headings.txt"
+[ -s "$WORK/headings.txt" ] || die "usage_pod printed no =head2 headings"
+[ -z "$(awk 'NR==FNR { l[$0] = 1; next } !($0 in l)' "$WORK/list.txt" "$WORK/headings.txt")" ] \
+    || die "usage_pod headings name applets that are not in --list"
+# Entries of --list without a heading, excluding those whose first character
+# is not a lowercase letter (`[`, `[[`): these are the NOUSAGE applets.
+awk 'NR==FNR { h[$0] = 1; next } !($0 in h) && /^[a-z]/' "$WORK/headings.txt" "$WORK/list.txt" >"$WORK/missing.txt"
+N_LIST="$(wc -l <"$WORK/list.txt")"
+N_HEAD="$(wc -l <"$WORK/headings.txt")"
+N_NONAZ="$(grep -v -c '^[a-z]' "$WORK/list.txt" || true)"
+if [ "$BOOTSTRAP" = 1 ]; then
+    echo "NOUSAGE=\"$(tr '\n' ' ' <"$WORK/missing.txt" | sed 's/ $//')\""
+else
+    [ -n "$NOUSAGE" ] || die "NOUSAGE constant is empty; run BOOTSTRAP=1"
+    [ "$(tr '\n' ' ' <"$WORK/missing.txt" | sed 's/ $//')" = "$(printf '%s\n' $NOUSAGE | sort | tr '\n' ' ' | sed 's/ $//')" ] \
+        || { echo "applets in --list without a reference entry differ from NOUSAGE:"; \
+             echo "  missing.txt: $(tr '\n' ' ' <"$WORK/missing.txt")"; \
+             echo "  NOUSAGE:     $(printf '%s\n' $NOUSAGE | sort | tr '\n' ' ')"; exit 1; }
+    [ "$N_HEAD" -eq $((N_LIST - N_NONAZ - $(printf '%s\n' $NOUSAGE | wc -l))) ] \
+        || die "heading count $N_HEAD != $N_LIST - $N_NONAZ - allowlist"
+fi
+./busybox --list-full >"$WORK/applets.txt"
+
+# 6. The example in docs/README.md is the tar.xz smoke test: it is extracted
+#    from the page and run three times (as written, then once per alternative),
+#    in a fixture holding only busybox and the archive, with PATH restricted
+#    to a directory of applet symlinks.
+PAGE="$REPO/docs/README.md"
+[ -s "$PAGE" ] || die "docs/README.md is missing"
+[ "$(grep -c '^```' "$PAGE")" -eq 2 ] || die "docs/README.md must hold exactly one fenced block"
+awk '/^## Example: unpacking a \.tar\.xz$/ { f = 1; next } /^## / { f = 0 } f' "$PAGE" >"$WORK/example-section.md"
+awk '/^```sh$/ { f = 1; next } /^```$/ { f = 0 } f' "$WORK/example-section.md" >"$WORK/example.sh"
+[ -s "$WORK/example.sh" ] || die "the fenced block is not under '## Example: unpacking a .tar.xz'"
+[ "$(grep -c '^# alt: ' "$WORK/example.sh")" -eq 2 ] || die "the example must hold exactly two '# alt: ' lines"
+for form in 'tar -xJf' 'tar -xf' 'unxz -c' '| ./busybox tar -x' 'mkdir -p out' '-C out'; do
+    grep -F -q -- "$form" "$WORK/example.sh" || die "the example lacks: $form"
+done
+PRIMARY_LINE="$(grep -n -v '^#' "$WORK/example.sh" | grep -F 'tar -xJf' | cut -d: -f1)"
+[ "$(printf '%s\n' "$PRIMARY_LINE" | wc -l)" -eq 1 ] || die "the example needs exactly one primary tar -xJf line"
+mkdir -p "$WORK/empty"
+for d in /sbin /sbin/fs.d /sbin/fs /etc/fs /etc; do
+    [ -z "$(ls "$d"/fs.* 2>/dev/null)" ] || die "an fsck.TYPE helper is present in $d; the fsck probe would not be the no-helper case"
+done
+run_example() {   # $1 script, $2 fresh fixture directory
+    fix="$2"
+    mkdir -p "$fix/payload/sub" "$fix/bin"
+    echo "hello" >"$fix/payload/a.txt"
+    echo "world" >"$fix/payload/sub/b.txt"
+    # Created with Alpine's tar and xz: BusyBox's xz applet only decompresses.
+    (cd "$fix" && tar -cf archive.tar payload && xz -f archive.tar)
+    install -m 755 busybox "$fix/busybox"
+    cp "$1" "$fix/example.sh"
+    (
+        cd "$fix"
+        ./busybox --install -s "$fix/bin"
+        PATH="$fix/bin" ./busybox sh -e example.sh
+    )
+    diff -r "$fix/payload" "$fix/out/payload" >/dev/null || die "the example did not restore the archive contents"
+}
+run_example "$WORK/example.sh" "$WORK/fix0"
+grep -n '^# alt: ' "$WORK/example.sh" | cut -d: -f1 >"$WORK/alt-lines.txt"
+i=1
+while read -r ln; do
+    awk -v alt="$ln" -v primary="$PRIMARY_LINE" '
+        NR == alt      { sub(/^# alt: /, ""); print; next }
+        NR == primary  { print "# primary: " $0; next }
+        { print }' "$WORK/example.sh" >"$WORK/example-$i.sh"
+    grep -q -v '^#' "$WORK/example-$i.sh" || die "alternative $i produced an empty example"
+    run_example "$WORK/example-$i.sh" "$WORK/fix$i"
+    i=$((i + 1))
+done <"$WORK/alt-lines.txt"
+
+# 7. Factual claims of the page, checked against this binary and config.
+help_out() {   # sets out and rc for `busybox --help NAME`
+    out="$(./busybox --help "$1" 2>&1)" && rc=0 || rc=$?
+}
+for name in $NOUSAGE; do
+    grep -F -q -x "$name" "$WORK/list.txt" || die "NOUSAGE entry $name is not in --list"
+    grep -F -q -x "$name" "$WORK/headings.txt" && die "NOUSAGE entry $name has a =head2 after all"
+    help_out "$name"
+    [ "$rc" -eq 0 ] || die "busybox --help $name exited $rc"
+    printf '%s\n' "$out" | grep -F -q 'No help available' || die "busybox --help $name does not say No help available"
+done
+help_out echo
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'echo [-neE]' || die "busybox --help echo does not print echo's usage"
+grep -q -x 'echo' "$WORK/headings.txt" || die "echo has no =head2"
+for name in '[' '[['; do
+    help_out "$name"
+    [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'No help available' || die "busybox --help $name does not say No help available"
+    grep -F -q -x "$name" "$WORK/headings.txt" && die "$name has a =head2 after all"
+done
+help_out tar
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'tar ' || die "busybox --help tar does not print tar's usage"
+# fsck is only a front end. With no fsck.TYPE helper it reports the missing
+# helper and checks nothing, and still exits 0 (observed), so the page must
+# not tell readers to rely on its exit status. This is the no-helper case
+# only; a system that has fsck.TYPE programs is documented, not tested.
+: >"$WORK/probe.txt"
+PATH="$WORK/empty" ./busybox fsck "$WORK/probe.txt" >"$WORK/fsck1.out" 2>&1 || true
+grep -E -q 'fsck\.[a-z0-9]+' "$WORK/fsck1.out" && grep -F -q 'No such file or directory' "$WORK/fsck1.out" \
+    || { cat "$WORK/fsck1.out"; die "busybox fsck did not report a missing fsck.TYPE helper"; }
+PATH="$WORK/empty" ./busybox fsck -t ext4 "$WORK/probe.txt" >"$WORK/fsck2.out" 2>&1 || true
+grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or directory' "$WORK/fsck2.out" \
+    || { cat "$WORK/fsck2.out"; die "busybox fsck -t ext4 did not report the missing helper"; }
+# Config values the page's sentences rest on.
+for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL; do
+    grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
+done
+for sym in CONFIG_FEATURE_SH_STANDALONE CONFIG_FEATURE_PREFER_APPLETS; do
+    grep -q -x "# $sym is not set" .config || die "$sym is set; the docs page assumes it is off"
 done
 
-# The artifact: one directory holding the binary, its config, the build
-# facts, and the BusyBox license, packed as .tar.gz so a plain tar opens it.
+# Paragraphs of the page that the build reads: a paragraph starts at a line
+# matching a prefix and ends at the next blank line; a section runs from its
+# heading to the next heading of the given level or higher.
+paragraph() {   # $1 prefix, $2 file
+    awk -v p="$1" 'index($0, p) == 1 { f = 1 } f && /^$/ { exit } f' "$2"
+}
+section() {     # $1 heading regex, $2 file, $3 next-heading regex
+    awk -v h="$1" -v n="$3" '$0 ~ h { f = 1; next } f && $0 ~ n { exit } f' "$2"
+}
+spans() { grep -o '`[^`]*`' | tr -d '`'; }
+section '^## Useful applets for recovery$' "$PAGE" '^## ' >"$WORK/curated.md"
+paragraph 'No entry:' "$PAGE" >"$WORK/noentry.txt"
+paragraph 'Not included:' "$PAGE" >"$WORK/notincluded.txt"
+section '^### Limits for recovery use$' "$PAGE" '^#{1,6} ' >"$WORK/limits.md"
+[ "$(grep -c '^## Useful applets for recovery$' "$PAGE")" -eq 1 ] || die "'## Useful applets for recovery' must appear exactly once"
+[ "$(grep -c '^### Limits for recovery use$' "$PAGE")" -eq 1 ] || die "'### Limits for recovery use' must appear exactly once"
+[ "$(grep -c '^No entry:' "$PAGE")" -eq 1 ] || die "'No entry:' must start exactly one paragraph"
+[ "$(grep -c '^Not included:' "$PAGE")" -eq 1 ] || die "'Not included:' must start exactly one paragraph"
+spans <"$WORK/curated.md" >"$WORK/curated-spans.txt"
+spans <"$WORK/noentry.txt" >"$WORK/noentry-spans.txt"
+spans <"$WORK/notincluded.txt" >"$WORK/notincluded-spans.txt"
+spans <"$WORK/limits.md" >"$WORK/limits-spans.txt"
+for f in curated noentry notincluded limits; do
+    [ -s "$WORK/$f-spans.txt" ] || die "the $f region of docs/README.md holds no code span"
+    grep -v -E -x -e '[a-z0-9_.-]+' -e '\[' -e '\[\[' "$WORK/$f-spans.txt" >/dev/null \
+        && { echo "code spans that are not applet names in the $f region:"; grep -v -E -x -e '[a-z0-9_.-]+' -e '\[' -e '\[\[' "$WORK/$f-spans.txt"; exit 1; }
+done
+# Every code span of the curated list is an applet of this build.
+awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/curated-spans.txt" >"$WORK/curated-bad.txt"
+[ ! -s "$WORK/curated-bad.txt" ] || { echo "not applets of this build, in 'Useful applets for recovery':"; cat "$WORK/curated-bad.txt"; exit 1; }
+# "No entry:" names exactly the NOUSAGE applets plus [ and [[ (both ways).
+if [ "$BOOTSTRAP" != 1 ]; then
+    printf '%s\n' $NOUSAGE '[' '[[' | sort >"$WORK/noentry-want.txt"
+    sort "$WORK/noentry-spans.txt" >"$WORK/noentry-have.txt"
+    cmp -s "$WORK/noentry-want.txt" "$WORK/noentry-have.txt" || {
+        echo "'No entry:' code spans differ from NOUSAGE plus [ and [[:"; echo "  page:   $(tr '\n' ' ' <"$WORK/noentry-have.txt")"; echo "  expected: $(tr '\n' ' ' <"$WORK/noentry-want.txt")"; exit 1; }
+    # The paragraph after "No entry:" tells readers to use grep -E / grep -F if
+    # and only if egrep or fgrep are among the NOUSAGE applets.
+    awk 'index($0, "No entry:") == 1 { f = 1 } f && /^$/ { p = 1; next } p && /^$/ { exit } p' "$PAGE" >"$WORK/after-noentry.txt"
+    case " $NOUSAGE " in *" egrep "*|*" fgrep "*) WANT_GREP=1 ;; *) WANT_GREP=0 ;; esac
+    HAVE_GREP=0
+    grep -F -q 'grep -E' "$WORK/after-noentry.txt" && grep -F -q 'grep -F' "$WORK/after-noentry.txt" && HAVE_GREP=1
+    [ "$HAVE_GREP" -eq "$WANT_GREP" ] || die "the paragraph after 'No entry:' must mention grep -E and grep -F if and only if egrep or fgrep are NOUSAGE (want $WANT_GREP, have $HAVE_GREP)"
+fi
+# Limits: the "Not included:" paragraph names tools this build lacks (and they
+# must be absent), every other code span of the region names one it has.
+awk 'NR==FNR { l[$0] = 1; next } ($0 in l) { print }' "$WORK/list.txt" "$WORK/notincluded-spans.txt" >"$WORK/notincluded-bad.txt"
+[ ! -s "$WORK/notincluded-bad.txt" ] || { echo "'Not included:' names applets that ARE in this build:"; cat "$WORK/notincluded-bad.txt"; exit 1; }
+awk 'NR==FNR { x[$0] = 1; next } !($0 in x) { print }' "$WORK/notincluded-spans.txt" "$WORK/limits-spans.txt" >"$WORK/limits-present.txt"
+awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/limits-present.txt" >"$WORK/limits-bad.txt"
+[ ! -s "$WORK/limits-bad.txt" ] || { echo "code spans in the Limits region that are not applets of this build (outside 'Not included:'):"; cat "$WORK/limits-bad.txt"; exit 1; }
+# The wget sentence keeps "openssl" and "--no-check-certificate" out of backticks.
+awk 'tolower($0) ~ /wget over https/ { f = 1 } f && /^$/ { exit } f' "$PAGE" >"$WORK/wget-para.txt"
+[ -s "$WORK/wget-para.txt" ] || die "no paragraph starting with a 'wget over HTTPS' sentence"
+grep -q '`' "$WORK/wget-para.txt" && die "the wget paragraph must not use backticks"
+
+# 8. The READMEs: versions, hashes, encodings, and the Markdown rules that keep
+#    the page rendering as written on GitHub.
+KEY_FPR="$(gpg --show-keys --with-colons "$REPO/busybox-signing-key.asc" 2>/dev/null | awk -F: '$1 == "fpr" { print tolower($10); exit }')"
+[ -n "$KEY_FPR" ] || die "cannot read the fingerprint of busybox-signing-key.asc"
+for f in "$PAGE" "$REPO/README.md"; do
+    [ "$(LC_ALL=C tr -d '\000-\177' <"$f" | wc -c)" -eq 0 ] || die "$f is not ASCII"
+    [ "$(tr -dc '\r' <"$f" | wc -c)" -eq 0 ] || die "$f contains CR"
+    [ "$(tr -dc '\t' <"$f" | wc -c)" -eq 0 ] || die "$f contains TAB"
+    grep -w -q -- "$N_LIST" "$f" && die "$f states the applet count $N_LIST"
+    bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -e "v$VERSION" -e "busybox-$VERSION" || true)"
+    [ -z "$bad" ] || die "$f names other versions: $(printf '%s ' $bad)"
+    for hex in $(grep -E -o '[0-9A-Fa-f]{40,}' "$f"); do
+        case "${#hex}" in
+            64) grep -q -F -- "$hex" "$REPO/sha256sums" || die "$f: unknown sha256 $hex" ;;
+            40) [ "$(printf '%s' "$hex" | tr 'A-F' 'a-f')" = "$KEY_FPR" ] || die "$f: unknown fingerprint $hex" ;;
+            *) die "$f: odd hex run $hex" ;;
+        esac
+    done
+done
+# Markdown rules for docs/README.md, outside indented and fenced blocks: no
+# list/heading/quote/setext/thematic-break/link-definition starts (a hard
+# wrapped prose line must stay prose), no raw tag-like text, no asterisks, no
+# hard line breaks, no entities, and every indented block after a blank line,
+# a heading or a fence (it cannot interrupt a paragraph).
+awk '
+    function fail(m) { printf "docs/README.md line %d: %s\n", NR, m; bad = 1 }
+    /^```/ { if (fence) prev = "F"; fence = !fence; next }
+    fence { next }
+    /^    / {
+        if (prev != "B" && prev != "H" && prev != "I" && prev != "F") fail("indented block not preceded by a blank line, heading or fence")
+        prev = "I"; next }
+    /^$/ { prev = "B"; next }
+    {
+        if ($0 ~ /^ {0,3}([-+*]|[0-9]{1,9}[.)])( |$)/) fail("prose line starts like a list item")
+        if ($0 ~ /^ {0,3}#{1,6}( |$)/) { prev = "H"; next }
+        if ($0 ~ /^ {0,3}>/) fail("prose line starts like a blockquote")
+        if ($0 ~ /^ {0,3}(-+|=+) *$/) fail("prose line looks like a setext heading")
+        if ($0 ~ /^ {0,3}(_{3,}|~{3,}|(_ *){3,})$/) fail("prose line looks like a thematic break or fence")
+        if ($0 ~ /^ {0,3}\[[^]]*\]:/) fail("prose line looks like a link reference definition")
+        if ($0 ~ /<[A-Za-z\/!?]/) fail("angle-bracket tag-like text in prose (GitHub deletes it)")
+        if ($0 ~ /\*/) fail("asterisk in prose")
+        if ($0 ~ /(  |\\)$/) fail("hard line break at end of prose line")
+        if ($0 ~ /&[A-Za-z]+;/) fail("HTML entity in prose")
+        prev = "P"
+    }
+    END { exit bad }
+' "$PAGE" || die "docs/README.md breaks the Markdown rules"
+
+# 9. What actually went into the binary, from the link map: the Alpine-owned
+#    objects that were loaded, the archives that were searched, and which of
+#    them contributed members. Two lists, because searched is not linked in.
+loaded_list() {
+    grep -E '^LOAD /' "$1" | sed 's/^LOAD //' | grep -v '\.a$' | while read -r p; do readlink -f "$p"; done | sort -u
+}
+searched_list() { grep -E '^LOAD /.*\.a$' "$1" | sed 's/^LOAD //' | sort -u; }
+included_list() {
+    awk '/^Archive member included/ { f = 1; next } f && /^\/[^ \t]*\.a\(/ { sub(/\(.*/, ""); print }' "$1" | sort -u
+}
+owner() {   # owning Alpine package, without the -rN revision
+    apk info --who-owns "$1" 2>/dev/null | sed -n 's/.* is owned by //p' | sed 's/-r[0-9]*$//'
+}
+tagged() {   # "owner:basename" for each path
+    while read -r p; do p="$(readlink -f "$p")"; printf '%s:%s\n' "$(owner "$p")" "$(basename "$p")"; done | sort
+}
+loaded_list busybox_unstripped.map | tagged >"$WORK/loaded.txt"
+searched_list busybox_unstripped.map | tagged >"$WORK/searched.txt"
+included_list busybox_unstripped.map | tagged >"$WORK/included.txt"
+[ -s "$WORK/loaded.txt" ] && [ -s "$WORK/included.txt" ] || die "the link map inventory is empty"
+grep -E -q '^libgcc-static-[0-9.]+:crtbeginS\.o$' "$WORK/loaded.txt" && grep -E -q '^libgcc-static-[0-9.]+:crtendS\.o$' "$WORK/loaded.txt" \
+    || die "the loaded list lacks GCC's crtbeginS.o and crtendS.o (package libgcc-static)"
+grep -E -q '^musl-dev-[0-9.]+:libc\.a$' "$WORK/included.txt" || die "the included list lacks musl-dev's libc.a"
+musl_pkg="$(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ { print $1; exit }')"
+musl_ver="$(printf '%s' "$musl_pkg" | sed 's/^musl-//; s/-r[0-9]*$//')"
+MUSL_PIN="$(cat "$REPO/licenses/musl-version")"
+for l in loaded searched included; do
+    grep -q '^:' "$WORK/$l.txt" && die "a file in the $l inventory has no owning Alpine package: $(grep '^:' "$WORK/$l.txt" | head -3 | tr '\n' ' ')"
+done
+if [ "$BOOTSTRAP" = 1 ]; then
+    echo "MUSL_PIN observed: $musl_ver (licenses/musl-version says $MUSL_PIN)"
+    echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
+    echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
+    echo "archives searched without members included: $(comm -23 "$WORK/searched.txt" "$WORK/included.txt" | tr '\n' ' ')"
+    echo "BOOTSTRAP: constants printed; not a real build"
+    exit 1
+fi
+[ -n "$EXPECTED_LOADED" ] && [ -n "$EXPECTED_INCLUDED" ] \
+    || die "link-map inventory constants for $ARCH are empty; run BOOTSTRAP=1 on this architecture"
+printf '%s\n' $EXPECTED_LOADED | sort >"$WORK/expected-loaded.txt"
+printf '%s\n' $EXPECTED_INCLUDED | sort >"$WORK/expected-included.txt"
+cmp -s "$WORK/loaded.txt" "$WORK/expected-loaded.txt" || die "loaded inventory differs from the constant: $(tr '\n' ' ' <"$WORK/loaded.txt")"
+cmp -s "$WORK/included.txt" "$WORK/expected-included.txt" || die "included inventory differs from the constant: $(tr '\n' ' ' <"$WORK/included.txt")"
+[ "$musl_ver" = "$MUSL_PIN" ] || die "musl $musl_ver differs from the licenses/musl-version pin $MUSL_PIN; re-check LICENSE.musl"
+[ -s "$REPO/licenses/musl-COPYRIGHT" ] || die "licenses/musl-COPYRIGHT is missing"
+
+# 10. The artifact: one directory, twelve entries flat next to the binary.
 NAME="busybox-$VERSION-$ARCH-linux-musl"
 mkdir -p "$WORK/$NAME"
 install -m 755 busybox "$WORK/$NAME/busybox"
-install -m 644 .config "$WORK/$NAME/config"
+# The kconfig timestamp line is dropped from this copy so configs compare
+# byte for byte across builds and architectures.
+grep -v -E '^# [A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$' \
+    .config >"$WORK/$NAME/config"
+[ "$(wc -l <.config)" -eq $(( $(wc -l <"$WORK/$NAME/config") + 1 )) ] \
+    || die "the kconfig timestamp line was not found in .config"
+grep -q '^CONFIG_STATIC=y$' "$WORK/$NAME/config"
 install -m 644 LICENSE "$WORK/$NAME/LICENSE"
+install -m 644 "$REPO/licenses/musl-COPYRIGHT" "$WORK/$NAME/LICENSE.musl"
+install -m 644 "$REPO/build.sh" "$WORK/$NAME/build.sh"
+install -m 644 "$REPO/.github/workflows/build.yml" "$WORK/$NAME/build.yml"
+install -m 644 "$PAGE" "$WORK/$NAME/README.md"
+install -m 644 "$WORK/BusyBox.txt" "$WORK/busybox.1" "$WORK/BusyBox.html" "$WORK/applets.txt" "$WORK/$NAME/"
+pkg_version() { apk list --installed 2>/dev/null | awk -v p="$1" '$1 ~ "^" p "-[0-9]" { print $1; exit }'; }
 {
     echo "BusyBox $VERSION, static musl build for Linux $ARCH"
     echo "source: $SRC/$TARBALL"
     echo "source sha256: $(sha256sum "$WORK/$TARBALL" | cut -d' ' -f1)"
     echo "source signature: $SIGNER (Denis Vlasenko)"
     echo "config: defconfig with CONFIG_STATIC=y, tc off; see config"
-    echo "applets: $(echo "$APPLETS" | wc -l)"
-    echo "musl: $(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ {print $1; exit}') (Alpine $(cat /etc/alpine-release))"
+    echo "applets: $N_LIST"
+    echo "docs: generated from this build with pod2text/pod2man/pod2html, commit $COMMIT, source date $DATE"
+    echo "musl: $musl_pkg (Alpine $(cat /etc/alpine-release))"
     echo "gcc: $(gcc -dumpfullversion)"
+    echo "toolchain packages: $(for p in musl musl-dev gcc binutils linux-headers fortify-headers perl; do pkg_version "$p"; done | tr '\n' ' ' | sed 's/ $//')"
+    echo "alpine image: ${ALPINE_IMAGE:-unknown}"
+    echo "linked objects (from busybox_unstripped.map, with the Alpine package that owns them):"
+    while read -r e; do
+        printf '  %s\n' "$e"
+    done <"$WORK/loaded.txt"
+    echo "archives whose members were linked in:"
+    while read -r e; do
+        printf '  %s\n' "$e"
+    done <"$WORK/included.txt"
+    echo "archives searched without any member linked in:"
+    comm -23 "$WORK/searched.txt" "$WORK/included.txt" | sed 's/^/  /'
+    echo "fortify-headers: header-only inline code (0BSD), no archive in the map; package $(pkg_version fortify-headers)"
     echo "built (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "builder: ${GITHUB_SERVER_URL:-local}/${GITHUB_REPOSITORY:-} ${GITHUB_RUN_ID:+run $GITHUB_RUN_ID}"
 } >"$WORK/$NAME/build-info.txt"
-mkdir -p "$TOP/dist"
-tar -czf "$TOP/dist/$NAME.tar.gz" -C "$WORK" "$NAME"
-if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$TOP/dist"; fi
+mkdir -p "$REPO/dist"
+[ -d "$REPO/dist" ] && rm -f "$REPO/dist/$NAME.tar.gz"
+tar -czf "$REPO/dist/$NAME.tar.gz" -C "$WORK" "$NAME"
+if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$REPO/dist"; fi
 echo "built dist/$NAME.tar.gz"

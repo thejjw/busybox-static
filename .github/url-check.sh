@@ -1,0 +1,72 @@
+# Shared URL rule for the compare and release jobs of build.yml.
+#
+# check_urls MODE VERSION FILE...
+#   MODE is compare      (PRs, pushes, dispatches: nothing is published yet)
+#             release-pre (before publishing: nothing public is touched)
+#             release-post (after publishing: every URL must resolve)
+#   VERSION is the BusyBox version (1.38.0), so the tag is v1.38.0.
+#
+# Every URL found in the files is classified once, here:
+#   - blob/tree URLs on main are checked against the checked-out tree, never
+#     over HTTP (files added in the same PR cannot resolve over HTTP yet);
+#   - tag-specific URLs (vVERSION) and releases/latest/download/ URLs resolve
+#     only once the release exists: compare checks them only when the release
+#     already exists, as warnings; release-pre checks releases/download and
+#     blob|tree URLs against the asset list and the checkout instead;
+#     release-post fetches them;
+#   - everything else is fetched; a failure on github.com is an error, a
+#     failure anywhere else is a warning on every trigger, so no outside site
+#     can block a release.
+# Environment: ASSETS (release-pre: file listing the asset names about to be
+# uploaded), GH_TOKEN (gh, for the compare job's "does the release exist").
+check_urls() {
+    mode="$1" version="$2"
+    shift 2
+    repo_path="$(printf '%s' "$GITHUB_REPOSITORY")"
+    release_exists=0
+    if [ "$mode" = compare ] && gh release view "v$version" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+        release_exists=1
+    fi
+    status=0
+    warn=0
+    fetch() {   # $1 = error|warn, $2 = url, $3 = ranged (for asset URLs)
+        if [ "$3" = ranged ]; then range="-r 0-0"; else range=""; fi
+        if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 -o /dev/null $range "$2"; then
+            case "$1" in error) echo "error: $2 does not resolve"; status=1 ;; *) echo "warning: $2 does not resolve"; warn=$((warn + 1)) ;; esac
+        fi
+    }
+    for f in "$@"; do
+        urls="$(grep -E -o 'https?://[^[:space:]<>"`]+' "$f" | sed -E 's/^[(`]+//')"
+        # A here-document, not a pipe: the loop must run in this shell so that
+        # status and warn survive it.
+        while IFS= read -r u; do
+            [ -n "$u" ] || continue
+            # Trailing sentence punctuation and link syntax are not part of a URL.
+            while :; do
+                case "$u" in *.|*,|*";"|*":"|*")"|*]) u="${u%?}" ;; *) break ;; esac
+            done
+            case "$u" in
+                *"github.com/$repo_path/blob/main/"*|*"github.com/$repo_path/tree/main/"*) in_tree "$u" main ;;
+                *releases/latest/download/*|*"/v$version"*)
+                    case "$mode" in
+                        compare) [ "$release_exists" = 1 ] && fetch warn "$u" ;;
+                        release-pre)
+                            case "$u" in
+                                *"/releases/download/v$version/"*)
+                                    name="${u##*/}"
+                                    if grep -q -x -F "$name" "$ASSETS"; then echo "ok: $u (asset to be uploaded)"; else echo "error: $u: $name is not among the assets to upload"; status=1; fi ;;
+                                *"github.com/$repo_path/blob/v$version/"*|*"github.com/$repo_path/tree/v$version/"*) in_tree "$u" "v$version" ;;
+                                *) echo "deferred until published: $u" ;;
+                            esac ;;
+                        release-post)
+                            case "$u" in *"/releases/download/v$version/"*) fetch error "$u" ranged ;; *) fetch error "$u" ;; esac ;;
+                    esac ;;
+                *) case "$u" in *github.com/*) fetch error "$u" ;; *) fetch warn "$u" ;; esac ;;
+            esac
+        done <<EOF
+$urls
+EOF
+    done
+    echo "$warn URL warning(s)"
+    return "$status"
+}
