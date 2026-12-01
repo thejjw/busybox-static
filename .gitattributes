@@ -1,2 +1,6 @@
 # Repository files use LF: build.sh runs in a Linux container.
 * text=auto eol=lf
+# The vendored upstream tarball and the signatures are exact bytes that
+# get hashed: never convert their line endings.
+sources/*.tar.bz2 binary
+sigs/*.sig binary

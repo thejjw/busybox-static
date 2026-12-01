@@ -1,13 +1,15 @@
 # Builds static musl BusyBox for x86_64 and aarch64 and publishes the
-# binaries as a GitHub release. Push a tag named v<version> to run it, or
-# start it by hand with a version (publish off = build only). Nothing runs
-# on a schedule: a new BusyBox release is built when its published hash is
-# added to sha256sums and the tag is pushed.
+# binaries as a GitHub release. The upstream source tarball lives in
+# sources/, and every push checks it against its published hash and the
+# maintainer's signature. The builds themselves run only when a tag named
+# v<version> is pushed, or by hand with a version (publish off = build only).
+# Nothing runs on a schedule: a new BusyBox release is built when its tarball
+# and signature replace the previous ones and the tag is pushed.
 name: Build and release
 
 on:
   push:
-    tags: ['v*']
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -18,12 +20,33 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-
 jobs:
+  source:
+    name: Verify the pinned source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Hash and maintainer signature of the vendored tarballs
+        run: |
+          cd sources
+          sha256sum -c ../sha256sums
+          gpg --batch --import ../busybox-signing-key.asc
+          # Denis Vlasenko's key: a swapped tarball cannot be signed with it.
+          for sig in ../sigs/*.sig; do
+            tar="$(basename "$sig" .sig)"
+            gpg --batch --status-fd 1 --verify "$sig" "$tar" 2>/dev/null \
+              | grep -q "^\\[GNUPG:\\] VALIDSIG C9E9416F76E610DBD09D040F47B70C55ACC9965B " \
+              || { echo "$tar is not signed by the pinned maintainer key" >&2; exit 1; }
+          done
+
   build:
     name: Build ${{ matrix.arch }}
+    needs: source
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +79,8 @@ jobs:
     name: Release
     needs: build
     if: github.event_name == 'push' || inputs.publish
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -66,6 +91,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REF: ${{ inputs.version || github.ref_name }}
         run: |
           VERSION="${REF#v}"
@@ -82,10 +108,12 @@ jobs:
             echo '```'
             echo
             echo 'Check with `sha256sum -c SHA256SUMS`; extract with `tar -xzf <file>`.'
-            echo "BusyBox is GPLv2. The corresponding source is https://busybox.net/downloads/busybox-$VERSION.tar.bz2"
-            echo '(sha256 in build-info.txt), built unmodified with `make defconfig` plus `CONFIG_STATIC=y`, `tc` applet off.'
+            echo "BusyBox is GPLv2. The corresponding source is the unmodified upstream tarball shipped in this tag:"
+            echo "https://github.com/$GH_REPO/raw/refs/tags/v$VERSION/sources/busybox-$VERSION.tar.bz2"
+            echo "(published at https://busybox.net/downloads/, sha256 in build-info.txt), built unmodified with"
+            echo '`make defconfig` plus `CONFIG_STATIC=y`, `tc` applet off.'
           } > notes.md
-          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" busybox-*-linux-musl.tar.gz SHA256SUMS \
+          gh release create "v$VERSION" -R "$GH_REPO" busybox-*-linux-musl.tar.gz SHA256SUMS \
             --title "BusyBox $VERSION (static musl)" \
             --notes-file notes.md \
             --target "$GITHUB_SHA"

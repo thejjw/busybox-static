@@ -1,22 +1,24 @@
 #!/bin/sh
-# Builds one static musl BusyBox binary from the official release tarball,
-# smoke-tests it, and packs it as dist/busybox-<version>-<arch>-linux-musl.tar.gz.
+# Builds one static musl BusyBox binary from the official release tarball kept
+# in this repository (sources/), smoke-tests it, and packs it as
+# dist/busybox-<version>-<arch>-linux-musl.tar.gz.
 # Meant to run inside an Alpine container (see .github/workflows/build.yml):
 # Alpine's libc is musl, so CONFIG_STATIC=y gives a fully static binary.
 #
 # usage: build.sh <version>
 #
-# Before compiling, the tarball must pass two checks kept in this repository:
-# its SHA-256 equals the line pinned in ./sha256sums, and its PGP signature
-# (./sigs/) verifies against the maintainer key in ./busybox-signing-key.asc.
-# Nothing here talks to a keyserver.
+# Before compiling, the tarball must pass two checks, so nobody has to trust
+# whoever committed it: its SHA-256 equals the line pinned in ./sha256sums
+# (the sum busybox.net publishes), and its PGP signature (./sigs/) verifies
+# against the maintainer key in ./busybox-signing-key.asc. The signature is
+# the gate: a swapped tarball cannot be signed with that key. Nothing here
+# talks to a keyserver.
 set -eu
 
 VERSION="${1:?usage: build.sh <version>}"
 ARCH="$(uname -m)"
 TOP="$(pwd)"
 SRC="https://busybox.net/downloads"
-DEBIAN="https://deb.debian.org/debian/pool/main/b/busybox"
 TARBALL="busybox-$VERSION.tar.bz2"
 # Denis Vlasenko <vda.linux@googlemail.com>, the key that signs the releases.
 SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
@@ -25,12 +27,11 @@ apk add --no-cache build-base gnupg xz linux-headers >/dev/null
 
 WORK="$(mktemp -d)"
 cd "$WORK"
-
-# The tarball from busybox.net, or Debian's copy of the same pristine
-# upstream file when busybox.net does not answer. The pinned hash and
-# signature below hold whichever source served it.
-wget -q -T 30 "$SRC/$TARBALL" 2>/dev/null \
-    || wget -q -T 30 -O "$TARBALL" "$DEBIAN/busybox_$VERSION.orig.tar.bz2"
+[ -f "$TOP/sources/$TARBALL" ] || {
+    echo "sources/$TARBALL is missing; add the upstream tarball first." >&2
+    exit 1
+}
+cp "$TOP/sources/$TARBALL" .
 
 # 1. The hash pinned in ./sha256sums, the sum busybox.net publishes beside
 #    the tarball: a new version is built only after it is listed there.
