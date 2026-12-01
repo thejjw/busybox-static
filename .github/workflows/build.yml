@@ -148,10 +148,10 @@ jobs:
           x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
           status=0
           for f in config BusyBox.txt busybox.1 BusyBox.html applets.txt; do
-            cmp "$x/$f" "$n/$f" || { echo "$f differs between x86_64 and aarch64"; status=1; }
+            cmp "x86_64/$x/$f" "aarch64/$n/$f" || { echo "$f differs between x86_64 and aarch64"; status=1; }
           done
           if [ $status -ne 0 ]; then
-            echo "--- toolchain lines ---"; grep -h -E '^(musl|gcc|toolchain packages|alpine image):' "$x/build-info.txt" "$n/build-info.txt"
+            echo "--- toolchain lines ---"; grep -h -E '^(musl|gcc|toolchain packages|alpine image):' "x86_64/$x/build-info.txt" "aarch64/$n/build-info.txt"
             exit 1
           fi
 
