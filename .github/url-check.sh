@@ -31,8 +31,10 @@ check_urls() {
     warn=0
     fetch() {   # $1 = error|warn, $2 = url, $3 = ranged (for asset URLs)
         if [ "$3" = ranged ]; then range="-r 0-0"; else range=""; fi
-        # --retry covers transient failures only (timeouts, 5xx); a 404 is definitive and must not cost four attempts.
-        if ! curl -fsSL --connect-timeout 15 --max-time 30 --retry 3 --retry-delay 10 -o /dev/null $range "$2"; then
+        # release-post: a just-uploaded asset can 404 for a moment, so there a 404 is retried too.
+        if [ "$mode" = release-post ] && [ "$3" = ranged ]; then retry_all=--retry-all-errors; else retry_all=""; fi
+        # --retry otherwise covers transient failures only (timeouts, 5xx); a 404 is definitive and must not cost four attempts.
+        if ! curl -fsSL --connect-timeout 15 --max-time 30 --retry 3 $retry_all --retry-delay 10 -o /dev/null $range "$2"; then
             case "$1" in error) echo "error: $2 does not resolve"; status=1 ;; *) echo "warning: $2 does not resolve"; warn=$((warn + 1)) ;; esac
         fi
     }

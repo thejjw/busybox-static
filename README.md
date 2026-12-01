@@ -129,7 +129,7 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
    signature and hash beside them, the standalone doc files, `DOCS-SHA256SUMS`
    (separate from `SHA256SUMS`, because BusyBox's own `sha256sum` has no
    `--ignore-missing`). If `release-notes/v<version>.md` exists, its
-   hand-written text is appended verbatim; the build does not check it, so
+   hand-written text is appended verbatim; the build checks only its links, so
    every claim it makes must say how it was verified.
 
 "Re-run failed jobs" is the only safe retry of a tag run: "Re-run all jobs"

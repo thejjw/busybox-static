@@ -87,10 +87,13 @@ jobs:
         env:
           DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
           PUBLISH: ${{ inputs.publish }}
+          INPUT_VERSION: ${{ inputs.version }}
+          SOURCE_VERSION: ${{ needs.source.outputs.version }}
         run: |
           if [ "$PUBLISH" = true ] && [ -n "$DOCS_BINARY_COMMIT" ]; then
             echo "publish=true together with docs_binary_commit: the release job would be skipped; drop one of them"; exit 1
           fi
+          [ -z "$INPUT_VERSION" ] || [ "$INPUT_VERSION" = "$SOURCE_VERSION" ] || { echo "version input $INPUT_VERSION is not the version pinned in sha256sums ($SOURCE_VERSION)"; exit 1; }
           if [ -n "$DOCS_BINARY_COMMIT" ]; then
             printf '%s' "$DOCS_BINARY_COMMIT" | grep -E -q '^[0-9a-f]{40}$' || { echo "docs_binary_commit must be a 40-hex commit SHA"; exit 1; }
             git cat-file -e "$DOCS_BINARY_COMMIT^{commit}" || { echo "docs_binary_commit is not a commit in this repository"; exit 1; }

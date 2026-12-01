@@ -263,7 +263,7 @@ run_example() {   # $1 script, $2 fresh fixture directory
     mkdir -p "$fix/payload/sub" "$fix/bin"
     echo "hello" >"$fix/payload/a.txt"
     echo "world" >"$fix/payload/sub/b.txt"
-    # Created with Alpine's tar and xz: BusyBox's xz applet only decompresses.
+    # Created with the container's tar and xz (not this binary: its xz only decompresses).
     (cd "$fix" && tar -cf archive.tar payload && xz -f archive.tar)
     install -m 755 busybox "$fix/busybox"
     cp "$1" "$fix/example.sh"

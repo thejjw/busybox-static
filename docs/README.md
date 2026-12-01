@@ -112,8 +112,8 @@ No entry: `ascii`, `dnsdomainname`, `egrep`, `false`, `fgrep`, `linux32`,
 carry no usage text of their own; nor in upstream's page, which is generated
 the same way.
 
-egrep and fgrep have no entry either: they still work, and their options are
-those of grep (egrep is grep -E, fgrep is grep -F).
+egrep and fgrep still work despite having no entry; their options are those of
+grep (egrep is grep -E, fgrep is grep -F).
 
 The common test operators, for test and the brackets, are summarized below.
 
