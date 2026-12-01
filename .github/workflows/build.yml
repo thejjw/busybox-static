@@ -115,7 +115,7 @@ jobs:
           docker run --rm \
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
-            -e DOCS_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            -e DOCS_DATE_EPOCH="$(git log -1 --format=%ct "${PR_HEAD:-HEAD}")" \
             -e DOCS_COMMIT="${PR_HEAD:-$(git rev-parse 'HEAD^{commit}')}" \
             -e ALPINE_IMAGE="$ALPINE_IMAGE" -e BOOTSTRAP -e DOCS_BINARY_COMMIT \
             -v "$PWD:/w" -w /w "$ALPINE_IMAGE" \
@@ -154,7 +154,7 @@ jobs:
           count() { printf '%s' "$html" | grep -o -E "$1" | wc -l || true; }
           # Indented blocks counted the CommonMark way: lines that are indented
           # or blank, until a line that is neither.
-          indented="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { if (!open) n++; open = 1; next } /^$/ { next } { open = 0 } END { print n }' docs/README.md)"
+          indented="$(awk '/^```/ { fence = !fence; open = 0; next } fence { next } /^    / { if (!open) n++; open = 1; next } /^$/ { next } { open = 0 } END { print n }' docs/README.md)"
           headings="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { next } /^#+ / { n++ } END { print n }' docs/README.md)"
           echo "indented blocks: $indented, headings: $headings, <pre>: $(count '<pre[ >]')"
           [ "$(count '<pre[ >]')" -eq $((indented + 1)) ] || { echo "pre count differs from indented blocks plus the fenced block"; exit 1; }
@@ -260,7 +260,7 @@ jobs:
             echo
             echo "**Reference:** attached standalone as BusyBox.txt ($(wc -c < release/BusyBox.txt) bytes), busybox.1"
             echo "($(wc -c < release/busybox.1) bytes), BusyBox.html ($(wc -c < release/BusyBox.html) bytes) and applets.txt;"
-            echo "the same files are inside each archive. Online:"
+            echo "the same files are inside each archive; DOCS-SHA256SUMS holds the hashes of these four standalone files. Online:"
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.txt"
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/busybox.1"
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.html"
@@ -332,6 +332,7 @@ jobs:
       - name: Links (after publishing)
         run: |
           gh release view "v$VERSION" -R "$GH_REPO" --json assets --jq '.assets[].name' > release-assets.txt
+          diff <(sort release-assets.txt) <(sort assets.txt) || { echo "the release's asset set differs from assets.txt"; exit 1; }
           . ./.github/url-check.sh
           for name in $(cat release-assets.txt); do
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/$name"

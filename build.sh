@@ -34,7 +34,7 @@ ARCH_ID="$(printf '%s\n' "$ARCH" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')"
 # NOUSAGE: applets that are in `busybox --list` but have no usage text, so no
 # entry in the generated reference; they answer "No help available" to
 # `busybox --help NAME`. `[` and `[[` have no entry either (upstream's
-# generator only headings names that start with a lowercase letter, and in
+# generator only gives headings to names that start with a lowercase letter, and in
 # 1.38.0 they share test's NOUSAGE entry, so they too answer "No help
 # available"); the "No entry:" paragraph of docs/README.md lists them with the
 # NOUSAGE names.
@@ -237,7 +237,7 @@ fi
 #    from the page and run three times (as written, then once per alternative),
 #    each in a fresh fixture directory holding busybox, the archive, the files
 #    it was made from and the extracted script, with PATH restricted to a
-#    directory of applet symlinks.
+#    directory that holds only a mkdir symlink (a bare applet name then fails).
 PAGE="$REPO/docs/README.md"
 [ -s "$PAGE" ] || die "docs/README.md is missing"
 [ "$(grep -c '^```' "$PAGE")" -eq 2 ] || die "docs/README.md must hold exactly one fenced block"
@@ -245,10 +245,13 @@ awk '/^## Example: unpacking a \.tar\.xz$/ { f = 1; next } /^## / { f = 0 } f' "
 awk '/^```sh$/ { f = 1; next } /^```$/ { f = 0 } f' "$WORK/example-section.md" >"$WORK/example.sh"
 [ -s "$WORK/example.sh" ] || die "the fenced block is not under '## Example: unpacking a .tar.xz'"
 [ "$(grep -c '^# alt: ' "$WORK/example.sh")" -eq 2 ] || die "the example must hold exactly two '# alt: ' lines"
-# Every command line calls ./busybox explicitly, as the page promises (the
-# word "busybox" alone is not among the --install symlinks).
-bad="$(grep -v '^#' "$WORK/example.sh" | grep -v -x 'mkdir -p out' | { grep -v '^[.]/busybox ' || [ $? -eq 1 ]; })"
-[ -z "$bad" ] || die "every command line of the example must start with ./busybox: $bad"
+# Every command of every pipeline, in the example as written and in each
+# alternative after substitution, starts with ./busybox, as the page promises.
+check_prefix() {   # $1 script
+    bad="$(grep -v '^#' "$1" | grep -v -x 'mkdir -p out' | tr '|' '\n' | sed 's/^ *//' | { grep -v '^[.]/busybox ' || [ $? -eq 1 ]; })"
+    [ -z "$bad" ] || die "$1: a command does not start with ./busybox: $bad"
+}
+check_prefix "$WORK/example.sh"
 for form in 'tar -xJf' 'tar -xf' 'unxz -c' '| ./busybox tar -x' 'mkdir -p out' '-C out'; do
     grep -F -q -- "$form" "$WORK/example.sh" || die "the example lacks: $form"
 done
@@ -267,10 +270,11 @@ run_example() {   # $1 script, $2 fresh fixture directory
     (cd "$fix" && tar -cf archive.tar payload && xz -f archive.tar)
     install -m 755 busybox "$fix/busybox"
     cp "$1" "$fix/example.sh"
+    # Only mkdir on PATH: a bare applet name in the example fails here, as it
+    # would for a reader whose system has the GNU tool.
+    ln -s "$fix/busybox" "$fix/bin/mkdir"
     (
-        cd "$fix"
-        ./busybox --install -s "$fix/bin"
-        PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
+        cd "$fix" && PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
     ) || die "the example failed in $fix"
     diff -r "$fix/payload" "$fix/out/payload" >/dev/null && [ "$(ls "$fix/out")" = payload ] \
         || die "the example did not restore exactly the archive contents"
@@ -285,6 +289,7 @@ while read -r ln; do
         { print }' "$WORK/example.sh" >"$WORK/example-$i.sh"
     [ "$(grep -c '^# primary: ' "$WORK/example-$i.sh")" -eq 1 ] && [ "$(grep -c '^# alt: ' "$WORK/example-$i.sh")" -eq 1 ] \
         && ! grep -v '^#' "$WORK/example-$i.sh" | grep -F -q 'tar -xJf' || die "alternative $i was not substituted into the example"
+    check_prefix "$WORK/example-$i.sh"
     run_example "$WORK/example-$i.sh" "$WORK/fix$i"
     i=$((i + 1))
 done <"$WORK/alt-lines.txt"
@@ -326,6 +331,8 @@ PATH="$WORK/empty" ./busybox fsck -t ext4 "$WORK/probe.txt" >"$WORK/fsck2.out" 2
 grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or directory' "$WORK/fsck2.out" \
     || { cat "$WORK/fsck2.out"; die "busybox fsck -t ext4 did not report the missing helper"; }
 [ "$(grep -E -x '(fsck\..+|e2fsck|dosfsck|fsck\.vfat)' "$WORK/list.txt")" = fsck.minix ] || die "fsck.minix is not the only checker built in; the page says it is"
+readelf -h busybox | grep -q 'Type:.*DYN' || die "busybox is not a PIE; the page says static PIE"
+./busybox xz -c </dev/null >/dev/null 2>&1 && die "busybox xz compresses; the page says it only decompresses"
 # Config values the page's sentences rest on.
 for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL CONFIG_ASH_ECHO CONFIG_ASH_PRINTF CONFIG_ASH_TEST; do
     grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
@@ -412,8 +419,8 @@ for f in "$PAGE" "$REPO/README.md"; do
     # A bootstrap run is expected to see stale version strings, counts and
     # hashes in the pages (the version was just bumped); it warns where a
     # build dies.
-    grep -w -q -- "$N_LIST" "$f" && page_fail "$f states the applet count $N_LIST"
-    bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -F -e "v$VERSION" -e "busybox-$VERSION" || true)"
+    grep -E -q "(^|[^0-9])$N_LIST applets" "$f" && page_fail "$f states the applet count $N_LIST"
+    bad="$(grep -E -o '(v|busybox-|BusyBox )[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -F -e "v$VERSION" -e "busybox-$VERSION" -e "BusyBox $VERSION" || true)"
     [ -z "$bad" ] || page_fail "$f names other versions: $(printf '%s ' $bad)"
     grep -E -q '([0-9A-Fa-f]{4} +){9}[0-9A-Fa-f]{4}' "$f" && die "$f: the key fingerprint is written with spaces; write it unspaced"
     for hex in $(grep -E -o '[0-9A-Fa-f]{40,}' "$f"); do

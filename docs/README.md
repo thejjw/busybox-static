@@ -50,7 +50,8 @@ machine; check the output of "uname -m" (x86_64 or aarch64) against the archive
 name. 32-bit systems are unsupported. "Permission denied" when running means
 either that the mount forbids execution (noexec) or that the mount shows the
 file without an execute bit (some exFAT and FAT mounts; chmod cannot change
-that there): copy it to $HOME, then to /dev/shm, and chmod 755 there.
+that there): copy it to $HOME or, if that fails, to /dev/shm, and chmod 755
+there.
 
 Help for one applet, piped into a pager:
 
@@ -80,7 +81,7 @@ or call "./busybox APPLET".
 
 The same usage text is in BusyBox.txt in the extracted directory; read it with
 less or, on Windows, Notepad. busybox.1 there is the same reference as a man
-page:
+page (after the copy above, give its path into the extracted directory):
 
     man -l busybox.1
 

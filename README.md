@@ -143,6 +143,12 @@ place and the notes edited, so a failed release job can simply be re-run.
 `sources/` without publishing; an older version is built from its own tag with
 `gh workflow run build.yml --ref v<version> -f version=<version>`.
 
+A dispatch with `-f docs_binary_commit=<sha>` (a 40-hex commit of this
+repository) builds without publishing and marks the generated reference as
+describing the binaries built from that commit; its doc files are then
+attached by hand to a release that stays as published. The archives of such a
+run are not meant for download: they hold freshly built binaries.
+
 ## Verify a download
 
 ```
