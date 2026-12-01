@@ -33,7 +33,9 @@ Unpack the release archive and change into its directory:
     cd busybox-1.38.0-x86_64-linux-musl
 
 The rest of this page assumes you are in the directory that holds the binary,
-so every command starts with "./busybox". Try the binary where it is first:
+so every BusyBox applet on this page is called as "./busybox APPLET"; host
+commands (cp, cd, chmod, grep, less, man) appear only where a host normally
+has them. Try the binary where it is first:
 exFAT mounts often show 0755 and it simply runs. Otherwise copy it to a
 filesystem that allows execution, $HOME first (on a live system the home
 directory is usually executable), then /dev/shm, and change there:
@@ -209,7 +211,7 @@ support of its own, as long as the unxz applet is present (all three work
 here).
 
 ```sh
-mkdir -p out
+./busybox mkdir -p out
 ./busybox tar -xJf archive.tar.xz -C out
 # alt: ./busybox tar -xf archive.tar.xz -C out
 # alt: ./busybox unxz -c archive.tar.xz | ./busybox tar -x -C out

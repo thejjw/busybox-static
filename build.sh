@@ -81,8 +81,8 @@ grep -q -F "  $TARBALL" "$REPO/sha256sums" || {
     echo "$TARBALL is not pinned in sha256sums; add its published hash there first." >&2
     exit 1
 }
-grep -F "  $TARBALL" "$REPO/sha256sums" | sha256sum -c -
-gpg --batch --import "$REPO/busybox-signing-key.asc" 2>/dev/null
+grep -F "  $TARBALL" "$REPO/sha256sums" | sha256sum -c - || die "sources/$TARBALL does not match its line in sha256sums"
+gpg --batch --import "$REPO/busybox-signing-key.asc" 2>/dev/null || die "cannot import busybox-signing-key.asc"
 gpg --batch --status-fd 1 --verify "$REPO/sigs/$TARBALL.sig" "$TARBALL" 2>/dev/null \
     | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER " || die "the tarball's signature does not verify against the pinned maintainer key"
 
@@ -113,8 +113,8 @@ strip -s busybox
 
 # 3. Smoke tests: banner (with its build date), applets, static linking.
 VERSION_RE="$(printf '%s' "$VERSION" | sed 's/[.]/[.]/g')"   # the version as an ERE
-./busybox | head -1 | grep -F -q "BusyBox v$VERSION ("
-./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION_RE"' \([0-9]{4}-'
+./busybox | head -1 | grep -F -q "BusyBox v$VERSION (" || die "busybox's banner does not name v$VERSION"
+./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION_RE"' \([0-9]{4}-' || die "busybox's banner carries no build date"
 ./busybox --list >"$WORK/list.txt"
 for applet in tar unxz xz gzip gunzip ash sh wget less; do
     grep -F -q -x "$applet" "$WORK/list.txt" || { echo "applet missing: $applet" >&2; exit 1; }
@@ -248,7 +248,7 @@ awk '/^```sh$/ { f = 1; next } /^```$/ { f = 0 } f' "$WORK/example-section.md" >
 # Every command of every pipeline, in the example as written and in each
 # alternative after substitution, starts with ./busybox, as the page promises.
 check_prefix() {   # $1 script
-    bad="$(grep -v '^#' "$1" | grep -v -x 'mkdir -p out' | tr '|' '\n' | sed 's/^ *//' | { grep -v '^[.]/busybox ' || [ $? -eq 1 ]; })"
+    bad="$(grep -v '^#' "$1" | tr '|' '\n' | sed 's/^ *//' | { grep -v '^[.]/busybox ' || [ $? -eq 1 ]; })"
     [ -z "$bad" ] || die "$1: a command does not start with ./busybox: $bad"
 }
 check_prefix "$WORK/example.sh"
@@ -270,9 +270,8 @@ run_example() {   # $1 script, $2 fresh fixture directory
     (cd "$fix" && tar -cf archive.tar payload && xz -f archive.tar)
     install -m 755 busybox "$fix/busybox"
     cp "$1" "$fix/example.sh"
-    # Only mkdir on PATH: a bare applet name in the example fails here, as it
-    # would for a reader whose system has the GNU tool.
-    ln -s "$fix/busybox" "$fix/bin/mkdir"
+    # An empty PATH: a bare applet name in the example fails here, as it would
+    # for a reader whose system has the GNU tool.
     (
         cd "$fix" && PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
     ) || die "the example failed in $fix"
@@ -334,7 +333,7 @@ grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or director
 readelf -h busybox | grep -q 'Type:.*DYN' || die "busybox is not a PIE; the page says static PIE"
 ./busybox xz -c </dev/null >/dev/null 2>&1 && die "busybox xz compresses; the page says it only decompresses"
 # Config values the page's sentences rest on.
-for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL CONFIG_ASH_ECHO CONFIG_ASH_PRINTF CONFIG_ASH_TEST; do
+for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL CONFIG_ASH_ECHO CONFIG_ASH_PRINTF CONFIG_ASH_TEST CONFIG_ASH_BASH_COMPAT CONFIG_FEATURE_INSTALLER; do
     grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
 done
 for sym in CONFIG_FEATURE_SH_STANDALONE CONFIG_FEATURE_PREFER_APPLETS CONFIG_FEATURE_GPT_LABEL; do
@@ -419,7 +418,7 @@ for f in "$PAGE" "$REPO/README.md"; do
     # A bootstrap run is expected to see stale version strings, counts and
     # hashes in the pages (the version was just bumped); it warns where a
     # build dies.
-    grep -E -q "(^|[^0-9])$N_LIST applets" "$f" && page_fail "$f states the applet count $N_LIST"
+    tr '\n' ' ' <"$f" | grep -E -q "(^|[^0-9])$N_LIST applets" && page_fail "$f states the applet count $N_LIST"
     bad="$(grep -E -o '(v|busybox-|BusyBox )[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -F -e "v$VERSION" -e "busybox-$VERSION" -e "BusyBox $VERSION" || true)"
     [ -z "$bad" ] || page_fail "$f names other versions: $(printf '%s ' $bad)"
     grep -E -q '([0-9A-Fa-f]{4} +){9}[0-9A-Fa-f]{4}' "$f" && die "$f: the key fingerprint is written with spaces; write it unspaced"
@@ -528,7 +527,7 @@ grep -v -E '^# [A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-
     || die "the kconfig timestamp line was not found in .config"
 grep -q '^CONFIG_STATIC=y$' "$WORK/$NAME/config"
 install -m 644 LICENSE "$WORK/$NAME/LICENSE"
-install -m 644 "$REPO/licenses/musl-COPYRIGHT" "$WORK/$NAME/LICENSE.musl"
+install -m 644 "$REPO/licenses/musl-COPYRIGHT" "$WORK/$NAME/LICENSE.musl" || die "cannot install LICENSE.musl"
 install -m 644 "$REPO/build.sh" "$WORK/$NAME/build.sh"
 install -m 644 "$REPO/.github/workflows/build.yml" "$WORK/$NAME/build.yml"
 install -m 644 "$PAGE" "$WORK/$NAME/README.md"

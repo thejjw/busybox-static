@@ -57,7 +57,7 @@ check_urls() {
                 *"github.com/$repo_path/blob/main/"*|*"github.com/$repo_path/tree/main/"*) in_tree "$u" main ;;
                 *releases/latest/download/*|*"/v$version/"*|*"/v$version")
                     case "$mode" in
-                        compare) if [ "$release_exists" = 1 ]; then fetch warn "$u"; else echo "deferred until published: $u"; fi ;;
+                        compare) if [ "$release_exists" = 1 ]; then case "$u" in *releases/download/*|*releases/latest/download/*) fetch warn "$u" ranged ;; *) fetch warn "$u" ;; esac; else echo "deferred until published: $u"; fi ;;
                         release-pre)
                             case "$u" in
                                 *"/releases/download/v$version/"*)

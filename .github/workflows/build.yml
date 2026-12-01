@@ -112,6 +112,8 @@ jobs:
           test "$(uname -m)" = "${{ matrix.arch }}"
           docker pull -q alpine:3.24
           ALPINE_IMAGE="$(docker inspect --format '{{index .RepoDigests 0}}' alpine:3.24)"
+          # A PR run names the PR head commit: GitHub's merge commit disappears
+          # once the PR closes, while the tree built is that head merged into main.
           docker run --rm \
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
@@ -144,7 +146,7 @@ jobs:
           pattern: busybox-*
           path: dist
           merge-multiple: true
-      - name: Links in both READMEs (shared URL rule)
+      - name: Links in the READMEs and release notes (shared URL rule)
         run: |
           f="release-notes/v$VERSION.md"; set -- docs/README.md README.md; [ ! -f "$f" ] || set -- "$@" "$f"
           . ./.github/url-check.sh && check_urls compare "$VERSION" "$@"
@@ -264,6 +266,7 @@ jobs:
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.txt"
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/busybox.1"
             echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.html"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/applets.txt"
             echo
             echo "<details><summary>Applets ($(wc -l < release/applets.txt))</summary>"
             echo
@@ -282,6 +285,11 @@ jobs:
         run: |
           x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
           printf '%s\n' "$x.tar.gz" "$n.tar.gz" SHA256SUMS BusyBox.txt busybox.1 BusyBox.html applets.txt DOCS-SHA256SUMS "busybox-$VERSION.tar.bz2" "busybox-$VERSION.tar.bz2.sig" "busybox-$VERSION.tar.bz2.sha256" > assets.txt
+          if gh release view "v$VERSION" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release view "v$VERSION" -R "$GH_REPO" --json assets --jq '.assets[].name' | sort > release-assets.txt
+            extra="$(comm -23 release-assets.txt <(sort assets.txt))"
+            [ -z "$extra" ] || { echo "the existing release holds assets this run would not replace:"; echo "$extra"; exit 1; }
+          fi
           . ./.github/url-check.sh
           ASSETS="$PWD/assets.txt" check_urls release-pre "$VERSION" docs/README.md README.md notes.md
       - name: Publish
