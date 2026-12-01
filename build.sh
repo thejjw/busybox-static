@@ -112,8 +112,9 @@ strip -s busybox
     || die "busybox_unstripped.map is missing or not from this link"
 
 # 3. Smoke tests: banner (with its build date), applets, static linking.
+VERSION_RE="$(printf '%s' "$VERSION" | sed 's/[.]/[.]/g')"   # the version as an ERE
 ./busybox | head -1 | grep -F -q "BusyBox v$VERSION ("
-./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION"' \([0-9]{4}-'
+./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION_RE"' \([0-9]{4}-'
 ./busybox --list >"$WORK/list.txt"
 for applet in tar unxz xz gzip gunzip ash sh wget less; do
     grep -F -q -x "$applet" "$WORK/list.txt" || { echo "applet missing: $applet" >&2; exit 1; }
@@ -270,7 +271,7 @@ run_example() {   # $1 script, $2 fresh fixture directory
         cd "$fix"
         ./busybox --install -s "$fix/bin"
         PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
-    )
+    ) || die "the example failed in $fix"
     diff -r "$fix/payload" "$fix/out/payload" >/dev/null && [ "$(ls "$fix/out")" = payload ] \
         || die "the example did not restore exactly the archive contents"
 }
@@ -388,8 +389,10 @@ awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/l
 awk 'tolower($0) ~ /wget over https/ { f = 1 } f && /^$/ { exit } f' "$PAGE" >"$WORK/wget-para.txt"
 [ -s "$WORK/wget-para.txt" ] || die "no paragraph starting with a 'wget over HTTPS' sentence"
 grep -q '`' "$WORK/wget-para.txt" && die "the wget paragraph must not use backticks"
-# The page says wget checks that the certificate was issued for the host name:
-# that is s_client's -verify_hostname, which the source must still pass.
+# The page says wget checks that the certificate chains to a trusted CA and was
+# issued for the host name: those are s_client's -verify_return_error and
+# -verify_hostname, which the source must still pass.
+grep -F -q '"-verify_return_error"' "$WORK/busybox-$VERSION/networking/wget.c" || die "wget.c no longer passes -verify_return_error; re-check the page's wget paragraph"
 grep -F -q '"-verify_hostname"' "$WORK/busybox-$VERSION/networking/wget.c" || die "wget.c no longer passes -verify_hostname; re-check the page's wget paragraph"
 # The MIT notice at the end of the page (an indented block) is LICENSE from its
 # copyright line on, four spaces indented.
@@ -409,7 +412,7 @@ for f in "$PAGE" "$REPO/README.md"; do
     # hashes in the pages (the version was just bumped); it warns where a
     # build dies.
     grep -w -q -- "$N_LIST" "$f" && page_fail "$f states the applet count $N_LIST"
-    bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -e "v$VERSION" -e "busybox-$VERSION" || true)"
+    bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -F -e "v$VERSION" -e "busybox-$VERSION" || true)"
     [ -z "$bad" ] || page_fail "$f names other versions: $(printf '%s ' $bad)"
     grep -E -q '([0-9A-Fa-f]{4} +){9}[0-9A-Fa-f]{4}' "$f" && die "$f: the key fingerprint is written with spaces; write it unspaced"
     for hex in $(grep -E -o '[0-9A-Fa-f]{40,}' "$f"); do

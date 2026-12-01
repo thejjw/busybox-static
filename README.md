@@ -74,7 +74,8 @@ Alpine container, with the `tc` applet turned off because current kernel
 headers no longer carry the CBQ definitions it uses. The reference docs are
 generated from the same build and the build checks them against the binary
 (every `=head2` heading is an applet of `busybox --list`, and every applet
-without one is on the NOUSAGE list or starts with a non-letter),
+without one is on the NOUSAGE list or starts with a character other than a
+lowercase letter),
 checks the hand-written page (applet names, versions, hashes, the Markdown
 rules that keep it rendering as written) and executes the page's example
 three times as the tar.xz smoke test. `build-info.txt` records, from the link
@@ -127,8 +128,9 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
    and publishes: archives with docs inside, the source tarball with its
    signature and hash beside them, the standalone doc files, `DOCS-SHA256SUMS`
    (separate from `SHA256SUMS`, because BusyBox's own `sha256sum` has no
-   `--ignore-missing`). If `release-notes/v<version>.md` exists, its text is
-   appended to the notes; the notes never claim more than the build checked.
+   `--ignore-missing`). If `release-notes/v<version>.md` exists, its
+   hand-written text is appended verbatim; the build does not check it, so
+   every claim it makes must say how it was verified.
 
 "Re-run failed jobs" is the only safe retry of a tag run: "Re-run all jobs"
 rebuilds the binaries with a new build date and would replace the published
@@ -138,7 +140,8 @@ order, then it is published; for an existing one the assets are replaced in
 place and the notes edited, so a failed release job can simply be re-run.
 
 `gh workflow run build.yml -f version=<version>` builds the version in
-`sources/` without publishing; an older version is built from its own tag.
+`sources/` without publishing; an older version is built from its own tag with
+`gh workflow run build.yml --ref v<version> -f version=<version>`.
 
 ## Verify a download
 

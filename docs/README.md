@@ -47,9 +47,9 @@ List the applets of this build:
 Troubleshooting: "Exec format error" means the wrong architecture for this
 machine; check the output of "uname -m" (x86_64 or aarch64) against the archive
 name. 32-bit systems are unsupported. "Permission denied" when running means
-either that the mount forbids execution (noexec) or that the file has no
-execute bit (common on exFAT); copy it to $HOME, then to /dev/shm, and chmod
-755 again.
+either that the mount forbids execution (noexec) or that the mount shows the
+file without an execute bit (some exFAT and FAT mounts; chmod cannot change
+that there): copy it to $HOME, then to /dev/shm, and chmod 755 there.
 
 Help for one applet, piped into a pager:
 
@@ -112,9 +112,10 @@ No entry: `ascii`, `dnsdomainname`, `egrep`, `false`, `fgrep`, `linux32`,
 carry no usage text of their own; nor in upstream's page, which is generated
 the same way.
 
-The common test operators, for test and the brackets, are summarized below.
 egrep and fgrep have no entry either: they still work, and their options are
 those of grep (egrep is grep -E, fgrep is grep -F).
+
+The common test operators, for test and the brackets, are summarized below.
 
     -e -f -d -x           exists, plain file, directory, executable
     -s -z -n              non-empty file, empty string, non-empty string
