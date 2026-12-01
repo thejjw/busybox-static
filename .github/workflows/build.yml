@@ -33,6 +33,10 @@ on:
         description: "Fallback only: commit the published binaries were built from (40 hex); the release job refuses to run"
         type: string
         default: ""
+      alpine_image:
+        description: "Alpine image to build in (example: alpine:3.24); default alpine:3, except that a tag run of a published release reuses the image its build-info.txt records"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -43,6 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      alpine_image: ${{ steps.alpine.outputs.alpine_image }}
     steps:
       - uses: actions/checkout@v7
       - name: Version pinned in sha256sums
@@ -51,6 +56,30 @@ jobs:
           v="$(sed -n 's/^[0-9a-f]\{64\}  busybox-\([0-9.]*\)\.tar\.bz2$/\1/p' sha256sums)"
           [ -n "$v" ] && [ "$(printf '%s\n' $v | wc -l)" -eq 1 ] || { echo "sha256sums must pin exactly one version (busybox-<version>.tar.bz2)"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Alpine image for this run
+        id: alpine
+        env:
+          INPUT_IMAGE: ${{ inputs.alpine_image }}
+          PUBLISHING: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.bootstrap) }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="$INPUT_IMAGE"
+          if [ -z "$image" ] && [ "$PUBLISHING" = true ]; then
+            # A published release keeps its toolchain: a re-run builds with the
+            # image its build-info.txt records, so the assets are replaced by the
+            # same build. A release without that line (or none at all) takes alpine:3.
+            x="busybox-$VERSION-x86_64-linux-musl"
+            if gh release download "v$VERSION" -p "$x.tar.gz" -D /tmp/published 2>/dev/null; then
+              recorded="$(tar -xzOf "/tmp/published/$x.tar.gz" "$x/build-info.txt" | sed -n 's/^alpine image: //p')"
+              [ -n "$recorded" ] && image="$recorded"
+            fi
+          fi
+          [ -n "$image" ] || image="alpine:3"
+          docker pull -q "$image"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+          echo "Alpine image: $image -> $digest"
+          echo "alpine_image=$digest" >> "$GITHUB_OUTPUT"
       - name: Hash and maintainer signature of the vendored tarballs
         run: |
           cd sources
@@ -76,7 +105,7 @@ jobs:
           - arch: x86_64
             runner: ubuntu-latest
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -107,11 +136,11 @@ jobs:
           VERSION: ${{ inputs.version || needs.source.outputs.version }}
           BOOTSTRAP: ${{ inputs.bootstrap && '1' || '0' }}
           DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
+          ALPINE_IMAGE: ${{ needs.source.outputs.alpine_image }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
-          docker pull -q alpine:3.24
-          ALPINE_IMAGE="$(docker inspect --format '{{index .RepoDigests 0}}' alpine:3.24)"
+          docker pull -q "$ALPINE_IMAGE"
           # A PR run names the PR head commit: GitHub's merge commit disappears
           # once the PR closes, while the tree built is that head merged into main.
           docker run --rm \
