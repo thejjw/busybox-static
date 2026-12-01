@@ -48,8 +48,8 @@ MIN_OPTION_LINES=1500
 # packages, as "owning-package-version:file" (the -rN revision stripped).
 INVENTORY_LOADED_X86_64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
 INVENTORY_INCLUDED_X86_64="musl-dev-1.2.6:libc.a"
-INVENTORY_LOADED_AARCH64=""
-INVENTORY_INCLUDED_AARCH64=""
+INVENTORY_LOADED_AARCH64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
+INVENTORY_INCLUDED_AARCH64="libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a"
 # ---------------------------------------------------------------------------
 
 die() { echo "build.sh: $*" >&2; exit 1; }
