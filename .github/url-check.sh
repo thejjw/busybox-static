@@ -41,7 +41,7 @@ check_urls() {
         if [ -e "$path" ]; then echo "ok: $1 (in tree)"; else echo "error: $1: $path is not in the $2 checkout"; status=1; fi
     }
     for f in "$@"; do
-        urls="$(grep -E -o 'https?://[^[:space:]<>"`]+' "$f" | sed -E 's/^[(`]+//')"
+        urls="$({ grep -E -o 'https?://[^[:space:]<>"`]+' "$f" || true; } | sed -E 's/^[(`]+//')"
         # A here-document, not a pipe: the loop must run in this shell so that
         # status and warn survive it.
         while IFS= read -r u; do

@@ -129,7 +129,8 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
 
 "Re-run failed jobs" is the only safe retry of a tag run: "Re-run all jobs"
 rebuilds the binaries with a new build date and would replace the published
-archives. Publishing is idempotent (a draft is created, assets are uploaded
+archives, and so does a `publish=true` dispatch for a version that is already
+published. Publishing is idempotent (a draft is created, assets are uploaded
 in order, then it is published), so a failed release job can simply be re-run.
 
 `gh workflow run build.yml -f version=<version>` builds the version in

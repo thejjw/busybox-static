@@ -77,8 +77,9 @@ test, cd and the like always run BusyBox's own code): this build's shell does
 not prefer BusyBox's own applets. So either put the directory on PATH as above,
 or call "./busybox APPLET".
 
-The same usage text is in BusyBox.txt next to the binary; read it with less or,
-on Windows, Notepad. busybox.1 is the same reference as a man page:
+The same usage text is in BusyBox.txt in the extracted directory; read it with
+less or, on Windows, Notepad. busybox.1 there is the same reference as a man
+page:
 
     man -l busybox.1
 
@@ -185,20 +186,24 @@ options not in this build and may describe a different BusyBox version.
 
 To verify a download, use the host's checker first: "sha256sum -c
 --ignore-missing SHA256SUMS" on a Linux system with GNU coreutils, or certutil
-on Windows PE. A BusyBox binary cannot vouch for the archive it came from.
-A BusyBox you already have and trust can check the other architecture's
-archive, selecting the line first because its sha256sum has no
---ignore-missing:
+on Windows PE. A BusyBox binary cannot vouch for the archive it came from,
+but a BusyBox you already have and trust (for example an earlier one on your
+kit, never the one inside the archive being checked) can check a download.
+In the directory that holds the archive and SHA256SUMS, select the line
+first, because its sha256sum has no --ignore-missing:
 
-    grep aarch64 SHA256SUMS | ./busybox sha256sum -c
+    grep x86_64 SHA256SUMS | ./busybox sha256sum -c
 
-(x86_64 when the BusyBox at hand is the aarch64 one.)
+(aarch64 for the other archive; "./busybox" is the trusted one you already
+have, so give its path if it is not in that directory.)
 
 ## Example: unpacking a .tar.xz
 
 With the binary in the current directory, extract archive.tar.xz into out/.
-The tar -xJf line is the usual form; the two commented lines are alternatives
-for BusyBox builds whose tar lacks built-in xz support (all three work here).
+The tar -xJf line is the usual form. The first alternative relies on tar
+recognising the format by itself; the second works even when tar has no xz
+support of its own, as long as the unxz applet is present (all three work
+here).
 
 ```sh
 mkdir -p out

@@ -51,6 +51,8 @@ INVENTORY_LOADED_X86_64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:c
 INVENTORY_INCLUDED_X86_64="musl-dev-1.2.6:libc.a"
 INVENTORY_LOADED_AARCH64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
 INVENTORY_INCLUDED_AARCH64="libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a"
+INVENTORY_SEARCHED_X86_64="gcc-15.2.0:libgcc_eh.a libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a musl-dev-1.2.6:libssp_nonshared.a"
+INVENTORY_SEARCHED_AARCH64="gcc-15.2.0:libgcc_eh.a libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a musl-dev-1.2.6:libssp_nonshared.a"
 # ---------------------------------------------------------------------------
 
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -61,6 +63,7 @@ page_fail() { if [ "$BOOTSTRAP" = 1 ]; then echo "warning (bootstrap): $*"; else
 
 eval "EXPECTED_LOADED=\"\${INVENTORY_LOADED_$ARCH_ID:-}\""
 eval "EXPECTED_INCLUDED=\"\${INVENTORY_INCLUDED_$ARCH_ID:-}\""
+eval "EXPECTED_SEARCHED=\"\${INVENTORY_SEARCHED_$ARCH_ID:-}\""
 
 apk add --no-cache build-base gnupg xz linux-headers perl >/dev/null
 
@@ -166,8 +169,9 @@ SOURCE_DATE_EPOCH="$EPOCH" pod2html --cachedir="$WORK/pod2html" --title="BusyBox
     "$WORK/busybox.pod" >"$WORK/BusyBox.html.tmp" 2>"$WORK/pod2html.log" || {
     cat "$WORK/pod2html.log"; die "pod2html failed"; }
 # pod2html inserts the builder's configured perladmin address; drop it.
-grep -v '<link rev="made"' "$WORK/BusyBox.html.tmp" >"$WORK/BusyBox.html" && mv -f "$WORK/BusyBox.html" "$WORK/BusyBox.html.tmp"
-grep -q 'rev="made"' "$WORK/BusyBox.html.tmp" && die "BusyBox.html still carries a rev=made link"
+grep -v '<link rev="made"' "$WORK/BusyBox.html.tmp" >"$WORK/BusyBox.html"
+grep -q 'rev="made"' "$WORK/BusyBox.html" && die "BusyBox.html still carries a rev=made link"
+mv -f "$WORK/BusyBox.html" "$WORK/BusyBox.html.tmp"
 mv "$WORK/BusyBox.txt.tmp" "$WORK/BusyBox.txt"
 mv "$WORK/busybox.1.tmp" "$WORK/busybox.1"
 mv "$WORK/BusyBox.html.tmp" "$WORK/BusyBox.html"
@@ -221,7 +225,7 @@ if [ "$BOOTSTRAP" = 1 ]; then
     echo "NOUSAGE=\"$(tr '\n' ' ' <"$WORK/missing.txt" | sed 's/ $//')\""
 else
     [ -n "$NOUSAGE" ] || die "NOUSAGE constant is empty; run BOOTSTRAP=1"
-    [ "$(tr '\n' ' ' <"$WORK/missing.txt" | sed 's/ $//')" = "$(printf '%s\n' $NOUSAGE | sort | tr '\n' ' ' | sed 's/ $//')" ] \
+    [ "$(sort "$WORK/missing.txt" | tr '\n' ' ' | sed 's/ $//')" = "$(printf '%s\n' $NOUSAGE | sort | tr '\n' ' ' | sed 's/ $//')" ] \
         || { echo "applets in --list without a reference entry differ from NOUSAGE:"; \
              echo "  missing.txt: $(tr '\n' ' ' <"$WORK/missing.txt")"; \
              echo "  NOUSAGE:     $(printf '%s\n' $NOUSAGE | sort | tr '\n' ' ')"; exit 1; }
@@ -280,7 +284,8 @@ while read -r ln; do
         NR == alt      { sub(/^# alt: /, ""); print; next }
         NR == primary  { print "# primary: " $0; next }
         { print }' "$WORK/example.sh" >"$WORK/example-$i.sh"
-    grep -q -v '^#' "$WORK/example-$i.sh" || die "alternative $i produced an empty example"
+    [ "$(grep -c '^# primary: ' "$WORK/example-$i.sh")" -eq 1 ] && [ "$(grep -c '^# alt: ' "$WORK/example-$i.sh")" -eq 1 ] \
+        && ! grep -v '^#' "$WORK/example-$i.sh" | grep -F -q 'tar -xJf' || die "alternative $i was not substituted into the example"
     run_example "$WORK/example-$i.sh" "$WORK/fix$i"
     i=$((i + 1))
 done <"$WORK/alt-lines.txt"
@@ -368,20 +373,24 @@ if [ "$BOOTSTRAP" != 1 ]; then
     # The paragraph after "No entry:" tells readers to use grep -E / grep -F if
     # and only if egrep or fgrep are among the NOUSAGE applets.
     awk 'index($0, "No entry:") == 1 { s = 1; next } s == 1 && /^$/ { s = 2; next } s == 2 && /^$/ { exit } s == 2' "$PAGE" >"$WORK/after-noentry.txt"
-    case " $NOUSAGE " in *" egrep "*|*" fgrep "*) WANT_GREP=1 ;; *) WANT_GREP=0 ;; esac
-    HAVE_GREP=0
-    grep -F -q 'grep -E' "$WORK/after-noentry.txt" && grep -F -q 'grep -F' "$WORK/after-noentry.txt" && HAVE_GREP=1
-    [ "$HAVE_GREP" -eq "$WANT_GREP" ] || die "the paragraph after 'No entry:' must mention grep -E and grep -F if and only if egrep or fgrep are NOUSAGE (want $WANT_GREP, have $HAVE_GREP)"
+    case " $NOUSAGE " in *" egrep "*) WANT_E=1 ;; *) WANT_E=0 ;; esac
+    case " $NOUSAGE " in *" fgrep "*) WANT_F=1 ;; *) WANT_F=0 ;; esac
+    HAVE_E=0; grep -F -q 'grep -E' "$WORK/after-noentry.txt" && HAVE_E=1
+    HAVE_F=0; grep -F -q 'grep -F' "$WORK/after-noentry.txt" && HAVE_F=1
+    [ "$HAVE_E" -eq "$WANT_E" ] && [ "$HAVE_F" -eq "$WANT_F" ] || die "the paragraph after 'No entry:' must mention grep -E (resp. grep -F) if and only if egrep (resp. fgrep) is NOUSAGE (want $WANT_E$WANT_F, have $HAVE_E$HAVE_F)"
 fi
 # Limits: the "Not included:" paragraph names tools this build lacks (and they
 # must be absent), every other code span of the region names one it has.
 awk 'NR==FNR { l[$0] = 1; next } ($0 in l) { print }' "$WORK/list.txt" "$WORK/notincluded-spans.txt" >"$WORK/notincluded-bad.txt"
 [ ! -s "$WORK/notincluded-bad.txt" ] || { echo "'Not included:' names applets that ARE in this build:"; cat "$WORK/notincluded-bad.txt"; page_fail "fix the Not included paragraph"; }
-awk 'NR==FNR { x[$0] = 1; next } !($0 in x) { print }' "$WORK/notincluded-spans.txt" "$WORK/limits-spans.txt" >"$WORK/limits-present.txt"
+awk 'index($0, "Not included:") == 1 { skip = 1; next } skip && /^$/ { skip = 0; next } !skip' "$WORK/limits.md" | spans >"$WORK/limits-present.txt"
 awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/limits-present.txt" >"$WORK/limits-bad.txt"
 [ ! -s "$WORK/limits-bad.txt" ] || { echo "code spans in the Limits region that are not applets of this build (outside 'Not included:'):"; cat "$WORK/limits-bad.txt"; page_fail "fix the Limits region"; }
 # The wget sentence keeps "openssl" and "--no-check-certificate" out of backticks.
 awk 'tolower($0) ~ /wget over https/ { f = 1 } f && /^$/ { exit } f' "$PAGE" >"$WORK/wget-para.txt"
+# The MIT notice at the end of the page quotes the repository's LICENSE line.
+grep -F -x -q "$(grep -m1 '^    Copyright' "$PAGE" | sed 's/^    //')" "$REPO/LICENSE" \
+    || die "the page's copyright line is not the one in the repository's LICENSE"
 [ -s "$WORK/wget-para.txt" ] || die "no paragraph starting with a 'wget over HTTPS' sentence"
 grep -q '`' "$WORK/wget-para.txt" && die "the wget paragraph must not use backticks"
 
@@ -423,15 +432,15 @@ awk '
     /^$/ { prev = "B"; next }
     {
         if ($0 ~ /^ {0,3}([-+*]|[0-9]{1,9}[.)])( |$)/) fail("prose line starts like a list item")
+        if ($0 ~ /<[A-Za-z\/!?]/) fail("angle-bracket tag-like text outside code (GitHub deletes it)")
+        if ($0 ~ /\*/) fail("asterisk outside code")
+        if ($0 ~ /&[A-Za-z]+;/) fail("HTML entity outside code")
         if ($0 ~ /^ {0,3}#{1,6}( |$)/) { prev = "H"; next }
         if ($0 ~ /^ {0,3}>/) fail("prose line starts like a blockquote")
         if ($0 ~ /^ {0,3}(-+|=+) *$/) fail("prose line looks like a setext heading")
         if ($0 ~ /^ {0,3}(_{3,}|(_ *){3,})$/ || $0 ~ /^ {0,3}~{3,}/) fail("prose line looks like a thematic break or fence")
         if ($0 ~ /^ {0,3}\[[^]]*\]:/) fail("prose line looks like a link reference definition")
-        if ($0 ~ /<[A-Za-z\/!?]/) fail("angle-bracket tag-like text in prose (GitHub deletes it)")
-        if ($0 ~ /\*/) fail("asterisk in prose")
         if ($0 ~ /(  |\\)$/) fail("hard line break at end of prose line")
-        if ($0 ~ /&[A-Za-z]+;/) fail("HTML entity in prose")
         prev = "P"
     }
     END { exit bad }
@@ -479,12 +488,15 @@ if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ]; then
     # so a PR run on a new architecture yields them without a bootstrap run.
     echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
     echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
+    echo "INVENTORY_SEARCHED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/searched.txt" | sed 's/ $//')\""
     die "link-map inventory constants for $ARCH are empty; copy the lines above into build.sh"
 fi
 printf '%s\n' $EXPECTED_LOADED | sort >"$WORK/expected-loaded.txt"
 printf '%s\n' $EXPECTED_INCLUDED | sort >"$WORK/expected-included.txt"
+printf '%s\n' $EXPECTED_SEARCHED | sort >"$WORK/expected-searched.txt"
 cmp -s "$WORK/loaded.txt" "$WORK/expected-loaded.txt" || die "loaded inventory differs from the constant: $(tr '\n' ' ' <"$WORK/loaded.txt")"
 cmp -s "$WORK/included.txt" "$WORK/expected-included.txt" || die "included inventory differs from the constant: $(tr '\n' ' ' <"$WORK/included.txt")"
+cmp -s "$WORK/searched.txt" "$WORK/expected-searched.txt" || die "searched archives differ from the constant: $(tr '\n' ' ' <"$WORK/searched.txt")"
 [ "$musl_ver" = "$MUSL_PIN" ] || die "musl $musl_ver differs from the licenses/musl-version pin $MUSL_PIN; re-check LICENSE.musl"
 [ -s "$REPO/licenses/musl-COPYRIGHT" ] || die "licenses/musl-COPYRIGHT is missing"
 
@@ -534,6 +546,7 @@ pkg_version() { apk list --installed 2>/dev/null | awk -v p="$1" '$1 ~ "^" p "-[
 } >"$WORK/$NAME/build-info.txt"
 mkdir -p "$REPO/dist"
 [ -d "$REPO/dist" ] && rm -f "$REPO/dist/$NAME.tar.gz"
+[ "$(ls -A "$WORK/$NAME" | wc -l)" -eq 12 ] || die "the artifact directory has $(ls -A "$WORK/$NAME" | wc -l) entries, not twelve"
 tar -czf "$REPO/dist/$NAME.tar.gz" -C "$WORK" "$NAME"
 if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$REPO/dist"; fi
 echo "built dist/$NAME.tar.gz"
