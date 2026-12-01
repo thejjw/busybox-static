@@ -31,7 +31,8 @@ check_urls() {
     warn=0
     fetch() {   # $1 = error|warn, $2 = url, $3 = ranged (for asset URLs)
         if [ "$3" = ranged ]; then range="-r 0-0"; else range=""; fi
-        if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 -o /dev/null $range "$2"; then
+        # --retry covers transient failures only (timeouts, 5xx); a 404 is definitive and must not cost four attempts.
+        if ! curl -fsSL --connect-timeout 15 --max-time 30 --retry 3 --retry-delay 10 -o /dev/null $range "$2"; then
             case "$1" in error) echo "error: $2 does not resolve"; status=1 ;; *) echo "warning: $2 does not resolve"; warn=$((warn + 1)) ;; esac
         fi
     }
@@ -41,20 +42,20 @@ check_urls() {
         if [ -e "$path" ]; then echo "ok: $1 (in tree)"; else echo "error: $1: $path is not in the $2 checkout"; status=1; fi
     }
     for f in "$@"; do
-        urls="$({ grep -E -o 'https?://[^[:space:]<>"`]+' "$f" || true; } | sed -E 's/^[(`]+//')"
+        urls="$({ grep -E -o 'https?://[^[:space:]<>"`]+' "$f" || true; })"
         # A here-document, not a pipe: the loop must run in this shell so that
         # status and warn survive it.
         while IFS= read -r u; do
             [ -n "$u" ] || continue
             # Trailing sentence punctuation and link syntax are not part of a URL.
             while :; do
-                case "$u" in *.|*,|*";"|*":"|*")"|*]) u="${u%?}" ;; *) break ;; esac
+                case "$u" in *.|*,|*";"|*":"|*")"|*]|*"'") u="${u%?}" ;; *) break ;; esac
             done
             case "$u" in
                 *"github.com/$repo_path/blob/main/"*|*"github.com/$repo_path/tree/main/"*) in_tree "$u" main ;;
                 *releases/latest/download/*|*"/v$version/"*|*"/v$version")
                     case "$mode" in
-                        compare) [ "$release_exists" = 1 ] && fetch warn "$u" ;;
+                        compare) if [ "$release_exists" = 1 ]; then fetch warn "$u"; else echo "deferred until published: $u"; fi ;;
                         release-pre)
                             case "$u" in
                                 *"/releases/download/v$version/"*)
@@ -70,6 +71,14 @@ check_urls() {
             esac
         done <<EOF
 $urls
+EOF
+        # Relative links ([text](path)) must resolve in the checkout.
+        while IFS= read -r l; do
+            [ -n "$l" ] || continue
+            l="${l%%#*}"; l="${l%% *}"
+            [ -e "$(dirname "$f")/$l" ] || { echo "error: $f: relative link $l is not in the checkout"; status=1; }
+        done <<EOF
+$(grep -E -o '\]\([^)]+\)' "$f" | sed -E 's/^\]\(//; s/\)$//' | grep -v -E '^(https?:|#)' || true)
 EOF
     done
     echo "$warn URL warning(s)"

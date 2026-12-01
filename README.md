@@ -97,9 +97,10 @@ An upstream or Alpine bump is expected to break one of them; that is the point.
 - `HEAD1`: the `=head1` sequence of the assembled reference.
 - `MIN_OPTION_LINES`: lower bound for option lines in BusyBox.txt (a reflow
   of the usage text drops below it).
-- `INVENTORY_LOADED_<arch>`, `INVENTORY_INCLUDED_<arch>`: what the final link
-  loaded from Alpine packages, and which archives contributed members, as
-  `package-version:file`.
+- `INVENTORY_LOADED_<arch>`, `INVENTORY_INCLUDED_<arch>`,
+  `INVENTORY_SEARCHED_<arch>`: what the final link loaded from Alpine
+  packages, which archives contributed members, and every archive named on
+  the link, as `package-version:file`.
 - `licenses/musl-version`: the musl the MIT notice in `LICENSE.musl` belongs
   to (an Alpine rebuild of the same musl passes; a musl release bump does not).
 
@@ -113,12 +114,14 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
 2. Replace the file in `sources/` with the tarball, the file in `sigs/`
    with its signature, and the line in `sha256sums` with
    `<sha256>  busybox-<version>.tar.bz2`.
-3. Run a bootstrap build (see Constants), copy the printed values into
-   `build.sh`, and update the version strings and the source sha256 in
-   `README.md` and `docs/README.md` (the build refuses any other value).
-4. Commit, push, and tag the merge commit immediately after merging a version
-   bump (on a protected branch the tag can only follow the merge), because
-   the READMEs' tag-specific links only resolve once the release exists.
+3. Update the version strings and the source sha256 in `README.md` and
+   `docs/README.md` (the build refuses any other value), commit on a branch,
+   push it, and dispatch `bootstrap=true` on it (see Constants): the x86_64
+   constants are printed by a local bootstrap too, the aarch64 ones only by
+   CI. Copy the printed values into `build.sh` and open the PR.
+4. Tag the merge commit immediately after merging a version bump (on a
+   protected branch the tag can only follow the merge), because the
+   READMEs' tag-specific links only resolve once the release exists.
    `publish=true` requires the tag; it never creates one.
 5. The tag run builds both architectures, compares them, checks the links,
    and publishes: archives with docs inside, the source tarball with its
@@ -130,8 +133,9 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
 "Re-run failed jobs" is the only safe retry of a tag run: "Re-run all jobs"
 rebuilds the binaries with a new build date and would replace the published
 archives, and so does a `publish=true` dispatch for a version that is already
-published. Publishing is idempotent (a draft is created, assets are uploaded
-in order, then it is published), so a failed release job can simply be re-run.
+published. For a new release a draft is created, the assets are uploaded in
+order, then it is published; for an existing one the assets are replaced in
+place and the notes edited, so a failed release job can simply be re-run.
 
 `gh workflow run build.yml -f version=<version>` builds the version in
 `sources/` without publishing; an older version is built from its own tag.

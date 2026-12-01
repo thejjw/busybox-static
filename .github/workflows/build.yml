@@ -82,10 +82,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false   # the tree is mounted into the build container
       - name: Inputs
         env:
           DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
+          if [ "$PUBLISH" = true ] && [ -n "$DOCS_BINARY_COMMIT" ]; then
+            echo "publish=true together with docs_binary_commit: the release job would be skipped; drop one of them"; exit 1
+          fi
           if [ -n "$DOCS_BINARY_COMMIT" ]; then
             printf '%s' "$DOCS_BINARY_COMMIT" | grep -E -q '^[0-9a-f]{40}$' || { echo "docs_binary_commit must be a 40-hex commit SHA"; exit 1; }
             git cat-file -e "$DOCS_BINARY_COMMIT^{commit}" || { echo "docs_binary_commit is not a commit in this repository"; exit 1; }
@@ -237,7 +242,7 @@ jobs:
             echo "BusyBox is GPL version 2. The binary also links Alpine's musl and GCC runtime objects;"
             echo "see README.md and build-info.txt for what that implies."
             echo
-            echo "**Toolchain** (from build-info.txt):"
+            echo "**Toolchain** (from the x86_64 build-info.txt; aarch64 is in its archive):"
             echo
             echo '```'
             grep -E '^(musl|gcc|toolchain packages|alpine image|docs):' "dist/$x/build-info.txt"
@@ -272,7 +277,8 @@ jobs:
       - name: Publish
         run: |
           tag="v$VERSION"
-          immutable="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .immutable 2>/dev/null || echo false)"
+          immutable="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .immutable 2>/dev/null || true)"
+          [ "$immutable" = true ] || immutable=false
           if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
             echo "release $tag exists (immutable: $immutable): assets are replaced in order"
           else

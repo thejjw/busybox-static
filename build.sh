@@ -171,10 +171,8 @@ SOURCE_DATE_EPOCH="$EPOCH" pod2html --cachedir="$WORK/pod2html" --title="BusyBox
 # pod2html inserts the builder's configured perladmin address; drop it.
 grep -v '<link rev="made"' "$WORK/BusyBox.html.tmp" >"$WORK/BusyBox.html"
 grep -q 'rev="made"' "$WORK/BusyBox.html" && die "BusyBox.html still carries a rev=made link"
-mv -f "$WORK/BusyBox.html" "$WORK/BusyBox.html.tmp"
 mv "$WORK/BusyBox.txt.tmp" "$WORK/BusyBox.txt"
 mv "$WORK/busybox.1.tmp" "$WORK/busybox.1"
-mv "$WORK/BusyBox.html.tmp" "$WORK/BusyBox.html"
 
 for f in BusyBox.txt busybox.1 BusyBox.html; do
     [ -s "$WORK/$f" ] || die "$f is empty"
@@ -248,7 +246,7 @@ awk '/^```sh$/ { f = 1; next } /^```$/ { f = 0 } f' "$WORK/example-section.md" >
 [ "$(grep -c '^# alt: ' "$WORK/example.sh")" -eq 2 ] || die "the example must hold exactly two '# alt: ' lines"
 # Every command line calls ./busybox explicitly, as the page promises (the
 # word "busybox" alone is not among the --install symlinks).
-bad="$(grep -v '^#' "$WORK/example.sh" | grep -v -x 'mkdir -p out' | grep -v '^\.\/busybox ' || true)"
+bad="$(grep -v '^#' "$WORK/example.sh" | grep -v -x 'mkdir -p out' | { grep -v '^[.]/busybox ' || [ $? -eq 1 ]; })"
 [ -z "$bad" ] || die "every command line of the example must start with ./busybox: $bad"
 for form in 'tar -xJf' 'tar -xf' 'unxz -c' '| ./busybox tar -x' 'mkdir -p out' '-C out'; do
     grep -F -q -- "$form" "$WORK/example.sh" || die "the example lacks: $form"
@@ -297,22 +295,22 @@ help_out() {   # sets out and rc for `busybox --help NAME`
     out="$(./busybox --help "$1" 2>&1)" && rc=0 || rc=$?
 }
 for name in $NOUSAGE; do
-    grep -F -q -x "$name" "$WORK/list.txt" || die "NOUSAGE entry $name is not in --list"
-    grep -F -q -x "$name" "$WORK/headings.txt" && die "NOUSAGE entry $name has a =head2 after all"
+    grep -F -q -x "$name" "$WORK/list.txt" || page_fail "NOUSAGE entry $name is not in --list"
+    grep -F -q -x "$name" "$WORK/headings.txt" && page_fail "NOUSAGE entry $name has a =head2 after all"
     help_out "$name"
-    [ "$rc" -eq 0 ] || die "busybox --help $name exited $rc"
-    printf '%s\n' "$out" | grep -F -q 'No help available' || die "busybox --help $name does not say No help available"
+    [ "$rc" -eq 0 ] || page_fail "busybox --help $name exited $rc"
+    printf '%s\n' "$out" | grep -F -q 'No help available' || page_fail "busybox --help $name does not say No help available"
 done
 help_out echo
-[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'echo [-neE]' || die "busybox --help echo does not print echo's usage"
-grep -q -x 'echo' "$WORK/headings.txt" || die "echo has no =head2"
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'echo [-neE]' || page_fail "busybox --help echo does not print echo's usage"
+grep -q -x 'echo' "$WORK/headings.txt" || page_fail "echo has no =head2"
 for name in '[' '[['; do
     help_out "$name"
-    [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'No help available' || die "busybox --help $name does not say No help available"
-    grep -F -q -x "$name" "$WORK/headings.txt" && die "$name has a =head2 after all"
+    [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'No help available' || page_fail "busybox --help $name does not say No help available"
+    grep -F -q -x "$name" "$WORK/headings.txt" && page_fail "$name has a =head2 after all"
 done
 help_out tar
-[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'Usage: tar ' || die "busybox --help tar does not print tar's usage"
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'Usage: tar ' || page_fail "busybox --help tar does not print tar's usage"
 # fsck is only a front end. With no fsck.TYPE helper it reports the missing
 # helper, checks nothing, and still exits 0 (asserted below, since the page
 # tells readers not to rely on its exit status). This is the no-helper case
@@ -388,11 +386,16 @@ awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/l
 [ ! -s "$WORK/limits-bad.txt" ] || { echo "code spans in the Limits region that are not applets of this build (outside 'Not included:'):"; cat "$WORK/limits-bad.txt"; page_fail "fix the Limits region"; }
 # The wget sentence keeps "openssl" and "--no-check-certificate" out of backticks.
 awk 'tolower($0) ~ /wget over https/ { f = 1 } f && /^$/ { exit } f' "$PAGE" >"$WORK/wget-para.txt"
-# The MIT notice at the end of the page quotes the repository's LICENSE line.
-grep -F -x -q "$(grep -m1 '^    Copyright' "$PAGE" | sed 's/^    //')" "$REPO/LICENSE" \
-    || die "the page's copyright line is not the one in the repository's LICENSE"
 [ -s "$WORK/wget-para.txt" ] || die "no paragraph starting with a 'wget over HTTPS' sentence"
 grep -q '`' "$WORK/wget-para.txt" && die "the wget paragraph must not use backticks"
+# The page says wget checks that the certificate was issued for the host name:
+# that is s_client's -verify_hostname, which the source must still pass.
+grep -F -q '"-verify_hostname"' "$WORK/busybox-$VERSION/networking/wget.c" || die "wget.c no longer passes -verify_hostname; re-check the page's wget paragraph"
+# The MIT notice at the end of the page (an indented block) is LICENSE from its
+# copyright line on, four spaces indented.
+sed -n '/^    Copyright/,$ { s/^    //; p; }' "$PAGE" >"$WORK/mit-page.txt"
+[ -s "$WORK/mit-page.txt" ] || die "the page has no indented MIT notice"
+sed -n '/^Copyright/,$p' "$REPO/LICENSE" | cmp -s - "$WORK/mit-page.txt" || die "the page's MIT notice differs from LICENSE from the copyright line on"
 
 # 8. The READMEs: versions, hashes, encodings, and the Markdown rules that keep
 #    the page rendering as written on GitHub.
@@ -479,11 +482,12 @@ if [ "$BOOTSTRAP" = 1 ]; then
     echo "MUSL_PIN observed: $musl_ver (licenses/musl-version says $MUSL_PIN)"
     echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
     echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
+    echo "INVENTORY_SEARCHED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/searched.txt" | sed 's/ $//')\""
     echo "archives searched without members included: $(comm -23 "$WORK/searched.txt" "$WORK/included.txt" | tr '\n' ' ')"
     echo "BOOTSTRAP: constants printed; not a real build"
     exit 1
 fi
-if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ]; then
+if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ] || [ -z "$EXPECTED_SEARCHED" ]; then
     # A normal build with the constants still unset prints what it observed,
     # so a PR run on a new architecture yields them without a bootstrap run.
     echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
