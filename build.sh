@@ -456,8 +456,13 @@ if [ "$BOOTSTRAP" = 1 ]; then
     echo "BOOTSTRAP: constants printed; not a real build"
     exit 1
 fi
-[ -n "$EXPECTED_LOADED" ] && [ -n "$EXPECTED_INCLUDED" ] \
-    || die "link-map inventory constants for $ARCH are empty; run BOOTSTRAP=1 on this architecture"
+if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ]; then
+    # A normal build with the constants still unset prints what it observed,
+    # so a PR run on a new architecture yields them without a bootstrap run.
+    echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
+    echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
+    die "link-map inventory constants for $ARCH are empty; copy the lines above into build.sh"
+fi
 printf '%s\n' $EXPECTED_LOADED | sort >"$WORK/expected-loaded.txt"
 printf '%s\n' $EXPECTED_INCLUDED | sort >"$WORK/expected-included.txt"
 cmp -s "$WORK/loaded.txt" "$WORK/expected-loaded.txt" || die "loaded inventory differs from the constant: $(tr '\n' ' ' <"$WORK/loaded.txt")"
