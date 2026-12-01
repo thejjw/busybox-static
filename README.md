@@ -18,7 +18,8 @@ was built with, `build.sh` and `build.yml` (the build), `build-info.txt`
 (source hash, signer, toolchain packages, what was linked in), `README.md`
 (how to use it), the generated reference `BusyBox.txt`, `busybox.1` and
 `BusyBox.html`, `applets.txt` (every applet with its install path), and the
-licenses (`LICENSE`, `LICENSE.musl`).
+licenses (`LICENSE`, BusyBox's GPLv2 text, and `LICENSE.musl`, the MIT notice
+of the musl it links).
 
 ## Use
 
@@ -70,7 +71,8 @@ The tarball is then built with `make defconfig` plus `CONFIG_STATIC=y` in an
 Alpine container, with the `tc` applet turned off because current kernel
 headers no longer carry the CBQ definitions it uses. The reference docs are
 generated from the same build and the build checks them against the binary
-(every `=head2` heading is an applet of `busybox --list`, and vice versa),
+(every `=head2` heading is an applet of `busybox --list`, and every applet
+without one is on the NOUSAGE list),
 checks the hand-written page (applet names, versions, hashes, the Markdown
 rules that keep it rendering as written) and executes the page's example
 three times as the tar.xz smoke test. `build-info.txt` records, from the link
@@ -81,11 +83,12 @@ runner, and both architectures' docs and config are compared before a release.
 ## Constants
 
 `build.sh` compares the build against a few values that are fixed by hand.
-They are printed by a bootstrap run: `gh workflow run build.yml --ref <branch>`
-`-f bootstrap=true` (the same runners as the matrix, both architectures), or
-`BOOTSTRAP=1 sh build.sh <version>` in a container; the run is red by design.
-Copy the printed values into `build.sh`. An upstream or Alpine bump is
-expected to break one of them; that is the point.
+They are printed by a bootstrap run:
+`gh workflow run build.yml --ref <branch> -f bootstrap=true` (the same runners
+as the matrix, both architectures), or `BOOTSTRAP=1 sh build.sh <version>` in
+a container; the run is red by design. Copy the printed values into
+`build.sh`; the commit that does so records which bootstrap run they came from.
+An upstream or Alpine bump is expected to break one of them; that is the point.
 
 - `NOUSAGE`: applets in `--list` with no usage text, so no entry in the
   reference and "No help available" from `--help`.
@@ -109,8 +112,8 @@ the tree; earlier tags keep theirs, so earlier releases stay buildable.
    with its signature, and the line in `sha256sums` with
    `<sha256>  busybox-<version>.tar.bz2`.
 3. Run a bootstrap build (see Constants), copy the printed values into
-   `build.sh`, and update the version strings in `README.md` and
-   `docs/README.md` (the build refuses any other version string).
+   `build.sh`, and update the version strings and the source sha256 in
+   `README.md` and `docs/README.md` (the build refuses any other value).
 4. Commit, push, and tag the merge commit immediately after merging a version
    bump (on a protected branch the tag can only follow the merge), because
    the READMEs' tag-specific links only resolve once the release exists.
@@ -133,8 +136,10 @@ in order, then it is published), so a failed release job can simply be re-run.
 ## Verify a download
 
 ```
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+(BusyBox's own sha256sum has no `--ignore-missing`; see docs/README.md.)
 
 The hashes are computed in the release job over the finished archives. The
 build log of the tagged run shows the source checks and smoke tests.
@@ -142,9 +147,9 @@ build log of the tagged run shows the source checks and smoke tests.
 ## License
 
 BusyBox is GPLv2. `sources/` is the unmodified upstream release tarball,
-redistributed under that license; it is BusyBox's source for the
-binaries, and each archive carries the license text (the source of the
+redistributed under that license; it is BusyBox's source for the binaries, and
+each archive carries the license text as `LICENSE` (the source of the
 statically linked musl and GCC runtime objects is not included; see
-docs/README.md). `LICENSE.musl` is the MIT
-notice of the musl the binary links. The scripts in this repository are
-MIT-licensed (`LICENSE`).
+docs/README.md). `LICENSE.musl` in the archive is the MIT notice of the musl
+the binary links. The scripts in this repository are MIT-licensed (the
+repository's own `LICENSE` file).

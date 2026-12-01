@@ -37,6 +37,7 @@ check_urls() {
     }
     in_tree() {   # $1 = url, $2 = ref (main or vVERSION)
         path="${1#*github.com/$repo_path/*/$2/}"
+        path="${path%%[#?]*}"
         if [ -e "$path" ]; then echo "ok: $1 (in tree)"; else echo "error: $1: $path is not in the $2 checkout"; status=1; fi
     }
     for f in "$@"; do

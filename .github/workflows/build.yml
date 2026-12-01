@@ -4,9 +4,10 @@
 # it against its published hash and the maintainer's signature. The builds run
 # on pull requests, pushes to main, tags named v<version> (which publish) and
 # by hand (publish off = build only; bootstrap on = print the constants that
-# build.sh expects, see README.md). Nothing runs on a schedule: a new BusyBox
-# release is built when its tarball and signature replace the previous ones
-# and the tag is pushed.
+# build.sh expects, see README.md). This file and .github/url-check.sh are
+# CI only: the archive's build.yml copy is there for reference. Nothing runs
+# on a schedule: a new BusyBox release is built when its tarball and signature
+# replace the previous ones and the tag is pushed.
 name: Build and release
 
 on:
@@ -46,7 +47,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: Version pinned in sha256sums
         id: version
-        run: echo "version=$(sed -n 's/^[0-9a-f]\{64\}  busybox-\([0-9.]*\)\.tar\.bz2$/\1/p' sha256sums)" >> "$GITHUB_OUTPUT"
+        run: |
+          v="$(sed -n 's/^[0-9a-f]\{64\}  busybox-\([0-9.]*\)\.tar\.bz2$/\1/p' sha256sums)"
+          [ -n "$v" ] && [ "$(printf '%s\n' $v | wc -l)" -eq 1 ] || { echo "sha256sums must pin exactly one version (busybox-<version>.tar.bz2)"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Hash and maintainer signature of the vendored tarballs
         run: |
           cd sources
@@ -186,8 +190,11 @@ jobs:
             [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "tag $GITHUB_REF_NAME does not match the pinned version v$VERSION"; exit 1; }
           fi
           # Peel the annotated tag to the commit it points at.
-          if ! ref="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" 2>/dev/null)"; then
-            echo "push tag v$VERSION first: publish requires the tag and never creates it"; exit 1
+          if ! ref="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" 2>/tmp/gh-err.txt)"; then
+            if grep -q '404' /tmp/gh-err.txt; then
+              echo "push tag v$VERSION first: publish requires the tag and never creates it"; exit 1
+            fi
+            cat /tmp/gh-err.txt; exit 1
           fi
           obj="$(printf '%s' "$ref" | jq -r '.object')"
           if [ "$(printf '%s' "$obj" | jq -r '.type')" = tag ]; then
@@ -220,8 +227,8 @@ jobs:
             cat release/SHA256SUMS
             echo '```'
             echo
-            echo 'Check with `sha256sum -c SHA256SUMS` (or `grep x86_64 SHA256SUMS | ./busybox sha256sum -c`);'
-            echo 'extract with `tar -xzf <file>` and see README.md inside.'
+            echo 'Check with `sha256sum -c --ignore-missing SHA256SUMS` after downloading one or both archives'
+            echo '(BusyBox'"'"'s own sha256sum has no --ignore-missing); extract with `tar -xzf <file>` and see README.md inside.'
             echo
             echo "**Source:** the unmodified upstream tarball \`busybox-$VERSION.tar.bz2\` is attached with its"
             echo "signature (.sig, key C9E9416F76E610DBD09D040F47B70C55ACC9965B) and hash (.sha256)."
@@ -263,15 +270,31 @@ jobs:
       - name: Publish
         run: |
           tag="v$VERSION"
+          immutable="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .immutable 2>/dev/null || echo false)"
           if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
-            echo "release $tag exists: assets are replaced in order"
+            echo "release $tag exists (immutable: $immutable): assets are replaced in order"
           else
             gh release view "$tag" -R "$GH_REPO" 2>&1 | grep -q -i 'not found' || { echo "release lookup failed for another reason"; exit 1; }
             gh release create "$tag" -R "$GH_REPO" --draft --verify-tag --title "BusyBox $VERSION (static musl)" --notes-file notes.md
+            immutable=false
+          fi
+          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
+          if [ "$immutable" = true ]; then
+            # Immutable releases cannot be changed: a re-run is only allowed to
+            # republish identical assets, and anything else fails clearly.
+            gh release view "$tag" -R "$GH_REPO" --json assets --jq '.assets[] | "\(.name)\t\(.digest)"' > existing-assets.txt
+            status=0
+            for f in "dist/$x.tar.gz" "dist/$n.tar.gz" release/SHA256SUMS release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt release/DOCS-SHA256SUMS "release/busybox-$VERSION.tar.bz2" "release/busybox-$VERSION.tar.bz2.sig" "release/busybox-$VERSION.tar.bz2.sha256"; do
+              name="$(basename "$f")"; digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+              have="$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' existing-assets.txt)"
+              if [ "$have" != "$digest" ]; then echo "immutable release: $name differs from the published asset"; status=1; fi
+            done
+            [ $status -eq 0 ] || exit 1
+            echo "immutable release: every asset already matches; nothing to upload"
+            exit 0
           fi
           # Separate calls: one call uploads its files in parallel. SHA256SUMS
           # goes right after the archives it covers, and before everything else.
-          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
           gh release upload "$tag" -R "$GH_REPO" --clobber "dist/$x.tar.gz" "dist/$n.tar.gz"
           gh release upload "$tag" -R "$GH_REPO" --clobber release/SHA256SUMS
           gh release upload "$tag" -R "$GH_REPO" --clobber release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt

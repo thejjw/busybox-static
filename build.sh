@@ -53,6 +53,10 @@ INVENTORY_INCLUDED_AARCH64="libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a"
 # ---------------------------------------------------------------------------
 
 die() { echo "build.sh: $*" >&2; exit 1; }
+# A bootstrap run (BOOTSTRAP=1) is expected to find the pages stale right
+# after a version bump: it warns where a real build dies, so that it reaches
+# the point where it prints the constants.
+page_fail() { if [ "$BOOTSTRAP" = 1 ]; then echo "warning (bootstrap): $*"; else die "$*"; fi; }
 
 eval "EXPECTED_LOADED=\"\${INVENTORY_LOADED_$ARCH_ID:-}\""
 eval "EXPECTED_INCLUDED=\"\${INVENTORY_INCLUDED_$ARCH_ID:-}\""
@@ -123,11 +127,8 @@ fi
 [ -x applets/usage_pod ] || die "applets/usage_pod was not built"
 applets/usage_pod >"$WORK/usage.pod"
 [ -s "$WORK/usage.pod" ] || die "usage_pod printed nothing"
-if [ -n "$BINARY_COMMIT" ]; then
-    DATE="$(date -u +%Y-%m-%d)"
-else
-    DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)" || die "cannot format DOCS_DATE_EPOCH as a date"
-fi
+# The source date of the docs: the commit's date, or today without DOCS_DATE_EPOCH.
+DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)" || die "cannot format DOCS_DATE_EPOCH as a date"
 [ "$(grep -c -x '=head1 COMMANDS' docs/busybox_header.pod)" -eq 1 ] || die "=head1 COMMANDS not found exactly once in busybox_header.pod"
 awk '$0 == "=head1 COMMANDS" { f = 1 } { if (f) print > "header-tail.pod"; else print > "header-head.pod" }' docs/busybox_header.pod
 {
@@ -191,9 +192,9 @@ fi
 grep -E '^\.TH BUSYBOX 1 ' "$WORK/busybox.1" | grep -F -q "\"version $VERSION\"" \
     || die "busybox.1's .TH line lacks the version"
 grep -q -x 'VERSION' "$WORK/BusyBox.txt" || die "BusyBox.txt has no VERSION heading"
-# Upstream's sed newline (above) keeps "Options:"-style heading lines apart
-# from the option lines below them; without it those are reflowed into one
-# paragraph and the option-line count drops.
+# The header pod ends with the "Currently available applets include:" sentence
+# and the assembled pod keeps a blank line before the applet list; in the text
+# the sentence must therefore stand alone (a reflow merges it with the list).
 grep -E -q '^ *Currently available applets include:$' "$WORK/BusyBox.txt" \
     || die "BusyBox.txt: the applet list is reflowed into the 'Currently available applets include:' sentence"
 grep -F -q "$VERSION" "$WORK/BusyBox.txt" || die "BusyBox.txt does not name the version"
@@ -264,7 +265,8 @@ run_example() {   # $1 script, $2 fresh fixture directory
         ./busybox --install -s "$fix/bin"
         PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
     )
-    diff -r "$fix/payload" "$fix/out/payload" >/dev/null || die "the example did not restore the archive contents"
+    diff -r "$fix/payload" "$fix/out/payload" >/dev/null && [ "$(ls "$fix/out")" = payload ] \
+        || die "the example did not restore exactly the archive contents"
 }
 run_example "$WORK/example.sh" "$WORK/fix0"
 grep -n '^# alt: ' "$WORK/example.sh" | cut -d: -f1 >"$WORK/alt-lines.txt"
@@ -348,11 +350,11 @@ spans <"$WORK/limits.md" >"$WORK/limits-spans.txt"
 for f in curated noentry notincluded limits; do
     [ -s "$WORK/$f-spans.txt" ] || die "the $f region of docs/README.md holds no code span"
     grep -v -E -x -e '[a-z0-9_.-]+' -e '\[' -e '\[\[' "$WORK/$f-spans.txt" >/dev/null \
-        && { echo "code spans that are not applet names in the $f region:"; grep -v -E -x -e '[a-z0-9_.-]+' -e '\[' -e '\[\[' "$WORK/$f-spans.txt"; exit 1; }
+        && { echo "code spans that are not applet names in the $f region:"; grep -v -E -x -e '[a-z0-9_.-]+' -e '\[' -e '\[\[' "$WORK/$f-spans.txt"; page_fail "fix the $f region"; }
 done
 # Every code span of the curated list is an applet of this build.
 awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/curated-spans.txt" >"$WORK/curated-bad.txt"
-[ ! -s "$WORK/curated-bad.txt" ] || { echo "not applets of this build, in 'Useful applets for recovery':"; cat "$WORK/curated-bad.txt"; exit 1; }
+[ ! -s "$WORK/curated-bad.txt" ] || { echo "not applets of this build, in 'Useful applets for recovery':"; cat "$WORK/curated-bad.txt"; page_fail "fix the curated list"; }
 # "No entry:" names exactly the NOUSAGE applets plus [ and [[ (both ways).
 if [ "$BOOTSTRAP" != 1 ]; then
     printf '%s\n' $NOUSAGE '[' '[[' | sort >"$WORK/noentry-want.txt"
@@ -370,10 +372,10 @@ fi
 # Limits: the "Not included:" paragraph names tools this build lacks (and they
 # must be absent), every other code span of the region names one it has.
 awk 'NR==FNR { l[$0] = 1; next } ($0 in l) { print }' "$WORK/list.txt" "$WORK/notincluded-spans.txt" >"$WORK/notincluded-bad.txt"
-[ ! -s "$WORK/notincluded-bad.txt" ] || { echo "'Not included:' names applets that ARE in this build:"; cat "$WORK/notincluded-bad.txt"; exit 1; }
+[ ! -s "$WORK/notincluded-bad.txt" ] || { echo "'Not included:' names applets that ARE in this build:"; cat "$WORK/notincluded-bad.txt"; page_fail "fix the Not included paragraph"; }
 awk 'NR==FNR { x[$0] = 1; next } !($0 in x) { print }' "$WORK/notincluded-spans.txt" "$WORK/limits-spans.txt" >"$WORK/limits-present.txt"
 awk 'NR==FNR { l[$0] = 1; next } !($0 in l) { print }' "$WORK/list.txt" "$WORK/limits-present.txt" >"$WORK/limits-bad.txt"
-[ ! -s "$WORK/limits-bad.txt" ] || { echo "code spans in the Limits region that are not applets of this build (outside 'Not included:'):"; cat "$WORK/limits-bad.txt"; exit 1; }
+[ ! -s "$WORK/limits-bad.txt" ] || { echo "code spans in the Limits region that are not applets of this build (outside 'Not included:'):"; cat "$WORK/limits-bad.txt"; page_fail "fix the Limits region"; }
 # The wget sentence keeps "openssl" and "--no-check-certificate" out of backticks.
 awk 'tolower($0) ~ /wget over https/ { f = 1 } f && /^$/ { exit } f' "$PAGE" >"$WORK/wget-para.txt"
 [ -s "$WORK/wget-para.txt" ] || die "no paragraph starting with a 'wget over HTTPS' sentence"
@@ -387,17 +389,17 @@ for f in "$PAGE" "$REPO/README.md"; do
     [ "$(LC_ALL=C tr -d '\000-\177' <"$f" | wc -c)" -eq 0 ] || die "$f is not ASCII"
     [ "$(tr -dc '\r' <"$f" | wc -c)" -eq 0 ] || die "$f contains CR"
     [ "$(tr -dc '\t' <"$f" | wc -c)" -eq 0 ] || die "$f contains TAB"
-    # A bootstrap run is expected to see stale version strings and counts in
-    # the pages (the version was just bumped); it warns where a build dies.
-    page_fail() { if [ "$BOOTSTRAP" = 1 ]; then echo "warning (bootstrap): $*"; else die "$*"; fi; }
+    # A bootstrap run is expected to see stale version strings, counts and
+    # hashes in the pages (the version was just bumped); it warns where a
+    # build dies.
     grep -w -q -- "$N_LIST" "$f" && page_fail "$f states the applet count $N_LIST"
     bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -e "v$VERSION" -e "busybox-$VERSION" || true)"
     [ -z "$bad" ] || page_fail "$f names other versions: $(printf '%s ' $bad)"
     grep -E -q '([0-9A-Fa-f]{4} +){9}[0-9A-Fa-f]{4}' "$f" && die "$f: the key fingerprint is written with spaces; write it unspaced"
     for hex in $(grep -E -o '[0-9A-Fa-f]{40,}' "$f"); do
         case "${#hex}" in
-            64) grep -q -F -- "$hex" "$REPO/sha256sums" || die "$f: unknown sha256 $hex" ;;
-            40) [ "$(printf '%s' "$hex" | tr 'A-F' 'a-f')" = "$KEY_FPR" ] || die "$f: unknown fingerprint $hex" ;;
+            64) grep -q -F -- "$hex" "$REPO/sha256sums" || page_fail "$f: unknown sha256 $hex" ;;
+            40) [ "$(printf '%s' "$hex" | tr 'A-F' 'a-f')" = "$KEY_FPR" ] || page_fail "$f: unknown fingerprint $hex" ;;
             *) die "$f: odd hex run $hex" ;;
         esac
     done
@@ -510,7 +512,7 @@ pkg_version() { apk list --installed 2>/dev/null | awk -v p="$1" '$1 ~ "^" p "-[
     echo "docs: generated from this build with pod2text/pod2man/pod2html, commit $COMMIT, source date $DATE"
     echo "musl: $musl_pkg (Alpine $(cat /etc/alpine-release))"
     echo "gcc: $(gcc -dumpfullversion)"
-    echo "toolchain packages: $(for p in musl musl-dev gcc binutils linux-headers fortify-headers perl; do pkg_version "$p"; done | tr '\n' ' ' | sed 's/ $//')"
+    echo "toolchain packages: $(for p in musl musl-dev gcc libgcc-static binutils linux-headers fortify-headers perl; do pkg_version "$p"; done | tr '\n' ' ' | sed 's/ $//')"
     echo "alpine image: ${ALPINE_IMAGE:-unknown}"
     echo "linked objects (from busybox_unstripped.map, with the Alpine package that owns them):"
     while read -r e; do
