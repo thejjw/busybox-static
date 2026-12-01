@@ -136,14 +136,14 @@ jobs:
       - name: The page renders as written
         run: |
           html="$(gh api markdown -F mode=markdown -F text=@docs/README.md)"
-          count() { printf '%s' "$html" | grep -o -E "$1" | wc -l; }
+          count() { printf '%s' "$html" | grep -o -E "$1" | wc -l || true; }
           # Indented blocks counted the CommonMark way: lines that are indented
           # or blank, until a line that is neither.
           indented="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { if (!open) n++; open = 1; next } /^$/ { next } { open = 0 } END { print n }' docs/README.md)"
           headings="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { next } /^#+ / { n++ } END { print n }' docs/README.md)"
           echo "indented blocks: $indented, headings: $headings, <pre>: $(count '<pre[ >]')"
           [ "$(count '<pre[ >]')" -eq $((indented + 1)) ] || { echo "pre count differs from indented blocks plus the fenced block"; exit 1; }
-          [ "$(count '<(ul|ol|em|strong|del|blockquote|hr)[ >]')" -eq 0 ] || { echo "the rendered page has a list, emphasis, strike, quote or rule"; exit 1; }
+          [ "$(count '<(ul|ol|em|strong|del|blockquote|hr|math-renderer)[ >]')" -eq 0 ] || { echo "the rendered page has a list, emphasis, strike, quote, rule or math block"; exit 1; }
           [ "$(count '<h[1-6][ >]')" -eq "$headings" ] || { echo "heading count differs"; exit 1; }
       - name: Both architectures produced the same docs and config
         run: |
@@ -179,6 +179,8 @@ jobs:
       VERSION: ${{ needs.source.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # the write token is used through gh only
       - uses: actions/download-artifact@v8
         with:
           pattern: busybox-*
@@ -274,7 +276,8 @@ jobs:
           if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
             echo "release $tag exists (immutable: $immutable): assets are replaced in order"
           else
-            gh release view "$tag" -R "$GH_REPO" 2>&1 | grep -q -i 'not found' || { echo "release lookup failed for another reason"; exit 1; }
+            out="$(gh release view "$tag" -R "$GH_REPO" 2>&1)" || true
+            case "$out" in *"not found"*) ;; *) printf '%s\n' "$out"; echo "release lookup failed for another reason"; exit 1 ;; esac
             gh release create "$tag" -R "$GH_REPO" --draft --verify-tag --title "BusyBox $VERSION (static musl)" --notes-file notes.md
             immutable=false
           fi
@@ -282,7 +285,7 @@ jobs:
           if [ "$immutable" = true ]; then
             # Immutable releases cannot be changed: a re-run is only allowed to
             # republish identical assets, and anything else fails clearly.
-            gh release view "$tag" -R "$GH_REPO" --json assets --jq '.assets[] | "\(.name)\t\(.digest)"' > existing-assets.txt
+            gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.assets[] | "\(.name)\t\(.digest)"' > existing-assets.txt
             status=0
             for f in "dist/$x.tar.gz" "dist/$n.tar.gz" release/SHA256SUMS release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt release/DOCS-SHA256SUMS "release/busybox-$VERSION.tar.bz2" "release/busybox-$VERSION.tar.bz2.sig" "release/busybox-$VERSION.tar.bz2.sha256"; do
               name="$(basename "$f")"; digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"

@@ -39,8 +39,9 @@ ARCH_ID="$(printf '%s\n' "$ARCH" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')"
 # available"); the "No entry:" paragraph of docs/README.md lists them with the
 # NOUSAGE names.
 NOUSAGE="ascii dnsdomainname egrep false fgrep linux32 linux64 linuxrc lsscsi lsusb pipe_progress test tree true"
-# =head1 sequence of the assembled busybox.pod, in order.
-HEAD1="NAME SYNTAX DESCRIPTION USAGE COMMON OPTIONS VERSION COMMANDS COMMAND DESCRIPTIONS LIBC NSS MAINTAINER AUTHORS"
+# =head1 sequence of the assembled busybox.pod, in order, joined with "|" so
+# that a multi-word heading cannot be mistaken for two.
+HEAD1="NAME|SYNTAX|DESCRIPTION|USAGE|COMMON OPTIONS|VERSION|COMMANDS|COMMAND DESCRIPTIONS|LIBC NSS|MAINTAINER|AUTHORS"
 # Lower bound for the number of option lines (indent + "-") in BusyBox.txt
 # (1533 observed); catches a reflow of the usage text.
 MIN_OPTION_LINES=1500
@@ -80,7 +81,7 @@ grep -q -F "  $TARBALL" "$REPO/sha256sums" || {
 grep -F "  $TARBALL" "$REPO/sha256sums" | sha256sum -c -
 gpg --batch --import "$REPO/busybox-signing-key.asc" 2>/dev/null
 gpg --batch --status-fd 1 --verify "$REPO/sigs/$TARBALL.sig" "$TARBALL" 2>/dev/null \
-    | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER "
+    | grep -q "^\\[GNUPG:\\] VALIDSIG $SIGNER " || die "the tarball's signature does not verify against the pinned maintainer key"
 
 tar -xjf "$TARBALL"
 cd "busybox-$VERSION"
@@ -92,8 +93,8 @@ cd "busybox-$VERSION"
 make defconfig >/dev/null
 sed -i -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
        -e 's/^CONFIG_TC=y$/# CONFIG_TC is not set/' .config
-grep -q '^CONFIG_STATIC=y$' .config
-grep -q '^# CONFIG_TC is not set$' .config
+grep -q '^CONFIG_STATIC=y$' .config || die "CONFIG_STATIC could not be enabled"
+grep -q '^# CONFIG_TC is not set$' .config || die "CONFIG_TC could not be disabled"
 # trylink writes the link map of the final link; it is deleted first so a stale
 # one can never be mistaken for this build's (mtimes cannot tell: map and
 # binary land in the same second).
@@ -111,7 +112,6 @@ strip -s busybox
 ./busybox | head -1 | grep -F -q "BusyBox v$VERSION ("
 ./busybox | head -1 | grep -E -q '^BusyBox v'"$VERSION"' \([0-9]{4}-'
 ./busybox --list >"$WORK/list.txt"
-APPLETS="$(cat "$WORK/list.txt")"
 for applet in tar unxz xz gzip gunzip ash sh wget less; do
     grep -F -q -x "$applet" "$WORK/list.txt" || { echo "applet missing: $applet" >&2; exit 1; }
 done
@@ -179,11 +179,11 @@ for f in BusyBox.txt busybox.1 BusyBox.html; do
     [ "$(tr -dc '\r' <"$WORK/$f" | wc -c)" -eq 0 ] || die "$f contains CR"
 done
 if [ "$BOOTSTRAP" = 1 ]; then
-    echo "HEAD1=\"$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' ' ' | sed 's/ $//')\""
+    echo "HEAD1=\"$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' '|' | sed 's/|$//')\""
     echo "MIN_OPTION_LINES observed: $(grep -c -E '^ +-' "$WORK/BusyBox.txt") (set a lower bound)"
 else
     [ -n "$HEAD1" ] || die "HEAD1 constant is empty; run BOOTSTRAP=1"
-    [ "$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' ' ' | sed 's/ $//')" = "$HEAD1" ] \
+    [ "$(sed -n 's/^=head1 //p' "$WORK/busybox.pod" | tr '\n' '|' | sed 's/|$//')" = "$HEAD1" ] \
         || die "=head1 sequence differs from the HEAD1 constant"
     [ "$MIN_OPTION_LINES" -gt 0 ] || die "MIN_OPTION_LINES constant is unset; run BOOTSTRAP=1"
     [ "$(grep -c -E '^ +-' "$WORK/BusyBox.txt")" -ge "$MIN_OPTION_LINES" ] \
@@ -242,6 +242,10 @@ awk '/^## Example: unpacking a \.tar\.xz$/ { f = 1; next } /^## / { f = 0 } f' "
 awk '/^```sh$/ { f = 1; next } /^```$/ { f = 0 } f' "$WORK/example-section.md" >"$WORK/example.sh"
 [ -s "$WORK/example.sh" ] || die "the fenced block is not under '## Example: unpacking a .tar.xz'"
 [ "$(grep -c '^# alt: ' "$WORK/example.sh")" -eq 2 ] || die "the example must hold exactly two '# alt: ' lines"
+# Every command line calls ./busybox explicitly, as the page promises (the
+# word "busybox" alone is not among the --install symlinks).
+bad="$(grep -v '^#' "$WORK/example.sh" | grep -v -x 'mkdir -p out' | grep -v '^\.\/busybox ' || true)"
+[ -z "$bad" ] || die "every command line of the example must start with ./busybox: $bad"
 for form in 'tar -xJf' 'tar -xf' 'unxz -c' '| ./busybox tar -x' 'mkdir -p out' '-C out'; do
     grep -F -q -- "$form" "$WORK/example.sh" || die "the example lacks: $form"
 done
@@ -303,7 +307,7 @@ for name in '[' '[['; do
     grep -F -q -x "$name" "$WORK/headings.txt" && die "$name has a =head2 after all"
 done
 help_out tar
-[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'tar ' || die "busybox --help tar does not print tar's usage"
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'Usage: tar ' || die "busybox --help tar does not print tar's usage"
 # fsck is only a front end. With no fsck.TYPE helper it reports the missing
 # helper, checks nothing, and still exits 0 (asserted below, since the page
 # tells readers not to rely on its exit status). This is the no-helper case
@@ -337,8 +341,8 @@ section() {     # $1 heading regex, $2 file, $3 next-heading regex
 spans() { grep -o '`[^`]*`' | tr -d '`'; }
 section '^## Useful applets for recovery$' "$PAGE" '^## ' >"$WORK/curated.md"
 paragraph 'No entry:' "$PAGE" >"$WORK/noentry.txt"
-paragraph 'Not included:' "$PAGE" >"$WORK/notincluded.txt"
 section '^### Limits for recovery use$' "$PAGE" '^#{1,6} ' >"$WORK/limits.md"
+paragraph 'Not included:' "$WORK/limits.md" >"$WORK/notincluded.txt"
 [ "$(grep -c '^## Useful applets for recovery$' "$PAGE")" -eq 1 ] || die "'## Useful applets for recovery' must appear exactly once"
 [ "$(grep -c '^### Limits for recovery use$' "$PAGE")" -eq 1 ] || die "'### Limits for recovery use' must appear exactly once"
 [ "$(grep -c '^No entry:' "$PAGE")" -eq 1 ] || die "'No entry:' must start exactly one paragraph"

@@ -11,6 +11,8 @@ them with no xz anywhere:
 busybox-<version>-x86_64-linux-musl.tar.gz
 busybox-<version>-aarch64-linux-musl.tar.gz
 SHA256SUMS
+BusyBox.txt, busybox.1, BusyBox.html, applets.txt, DOCS-SHA256SUMS
+busybox-<version>.tar.bz2, its .sig and its .sha256
 ```
 
 Each archive holds one directory with `busybox` (mode 755), the `config` it
@@ -55,7 +57,7 @@ what this build includes and lacks, the example, license and source.
 
 `sources/` holds the pristine upstream tarball, the exact bytes busybox.net
 publishes, so a build downloads no source at all. Two checks run on every
-push, pull request, and manual run, and again inside the build:
+push to main, pull request, tag and manual run, and again inside the build:
 
 1. the tarball's SHA-256 equals the line in `sha256sums`, the sum busybox.net
    publishes beside it (catches a corrupted file);
@@ -72,7 +74,7 @@ Alpine container, with the `tc` applet turned off because current kernel
 headers no longer carry the CBQ definitions it uses. The reference docs are
 generated from the same build and the build checks them against the binary
 (every `=head2` heading is an applet of `busybox --list`, and every applet
-without one is on the NOUSAGE list),
+without one is on the NOUSAGE list or starts with a non-letter),
 checks the hand-written page (applet names, versions, hashes, the Markdown
 rules that keep it rendering as written) and executes the page's example
 three times as the tar.xz smoke test. `build-info.txt` records, from the link
