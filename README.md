@@ -42,7 +42,7 @@ what this build includes and lacks, the example, license and source.
 
 - [docs/README.md](docs/README.md) is the same page the archive carries: what
   the binary can do, how to run it, its limits for recovery use, and where the
-  source lives. The kit's per-tool sheet should link the tag's copy,
+  source lives. Recovery kits that link this page should link the tag's copy,
   `blob/v<version>/docs/README.md` or the README.md inside the archive, never
   `blob/main`, which will describe a later version.
 - The full reference (every applet's usage and options) is not browsable in

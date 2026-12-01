@@ -1,8 +1,9 @@
 # BusyBox (static musl) for recovery use
 
 This is a Linux program. It does not run on Windows or Windows PE; it does run
-under WSL 2. On Windows PE, read BusyBox.txt in Notepad: it ships inside the
-release archive, and online it is
+under WSL 2. On Windows PE, read BusyBox.txt in Notepad (it has LF line
+endings, which Notepad before Windows 10 1809, older PE images included,
+shows as one line): it ships inside the release archive, and online it is
 https://github.com/thejjw/busybox-static/releases/download/v1.38.0/BusyBox.txt
 (online release files download rather than display in the browser). To check a
 download on Windows PE, run "certutil -hashfile FILE SHA256" if that command
@@ -35,7 +36,7 @@ The rest of this page assumes you are in the directory that holds the binary,
 so every command starts with "./busybox". Try the binary where it is first:
 exFAT mounts often show 0755 and it simply runs. Otherwise copy it to a
 filesystem that allows execution, $HOME first (on a live system the home
-directory is reliably executable), then /dev/shm, and change there:
+directory is usually executable), then /dev/shm, and change there:
 
     cp /media/usb/busybox-1.38.0-x86_64-linux-musl/busybox "$HOME/"
     cd "$HOME" && chmod 755 ./busybox
@@ -241,13 +242,16 @@ fortify-headers package (header-only inline code, 0BSD, so it has no archive
 in the map). Among them are musl (MIT, notice in LICENSE.musl) and GCC runtime
 objects (crtbegin and crtend always, libgcc members where the map shows them;
 GPLv3 with the GCC Runtime Library Exception,
-https://www.gnu.org/licenses/gcc-exception-3.1.html). Their source lives in
-Alpine's aports recipes for the owning packages recorded in build-info.txt
-(musl in main/musl, gcc in main/gcc), each the upstream tarball plus Alpine's
-patches, kept in the aports git history at
-https://gitlab.alpinelinux.org/alpine/aports. A redistributor who wants to
-accompany the binary with the complete corresponding source must add it; this
-page does not claim the release alone is sufficient.
+https://www.gnu.org/licenses/gcc-exception-3.1.html). Their source is the
+upstream release tarball named in Alpine's aports recipe for each owning
+package recorded in build-info.txt (musl in main/musl, gcc in main/gcc), plus
+the patches kept beside that recipe; recipe and patches for each package
+version-release (the -rN revisions are on build-info.txt's "toolchain
+packages" line) are in the aports git history at
+https://gitlab.alpinelinux.org/alpine/aports, and the tarballs come from
+upstream. A redistributor who wants to accompany the binary with the complete
+corresponding source must add it; this page does not claim the release alone
+is sufficient.
 
 build.sh, build.yml and this page are MIT-licensed:
 

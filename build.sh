@@ -132,7 +132,8 @@ fi
 applets/usage_pod >"$WORK/usage.pod"
 [ -s "$WORK/usage.pod" ] || die "usage_pod printed nothing"
 # The source date of the docs: the commit's date, or today without DOCS_DATE_EPOCH.
-DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)" || die "cannot format DOCS_DATE_EPOCH as a date"
+EPOCH="${DOCS_DATE_EPOCH:-$(date +%s)}"   # fixed once: the page and the man page share this date
+DATE="$(date -u -d "@$EPOCH" +%Y-%m-%d)" || die "cannot format DOCS_DATE_EPOCH as a date"
 [ "$(grep -c -x '=head1 COMMANDS' docs/busybox_header.pod)" -eq 1 ] || die "=head1 COMMANDS not found exactly once in busybox_header.pod"
 awk '$0 == "=head1 COMMANDS" { f = 1 } { if (f) print > "header-tail.pod"; else print > "header-head.pod" }' docs/busybox_header.pod
 {
@@ -161,7 +162,6 @@ podchecker -warnings "$WORK/busybox.pod" || die "podchecker reported errors"
 # written to temporary files and moved into place only on success. The date
 # is fixed per command only, so make never sees SOURCE_DATE_EPOCH (it would
 # also change the binary's banner).
-EPOCH="${DOCS_DATE_EPOCH:-$(date +%s)}"
 SOURCE_DATE_EPOCH="$EPOCH" pod2text --quotes=none --errors=die "$WORK/busybox.pod" >"$WORK/BusyBox.txt.tmp"
 SOURCE_DATE_EPOCH="$EPOCH" pod2man --quotes=none --name=BUSYBOX --section=1 --center=busybox \
     --release="version $VERSION" --errors=die "$WORK/busybox.pod" >"$WORK/busybox.1.tmp"
@@ -325,8 +325,9 @@ PATH="$WORK/empty" ./busybox fsck -t ext4 "$WORK/probe.txt" >"$WORK/fsck2.out" 2
 [ "$rc" -eq 0 ] || die "busybox fsck -t ext4 exited $rc without a helper; the page says 0"
 grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or directory' "$WORK/fsck2.out" \
     || { cat "$WORK/fsck2.out"; die "busybox fsck -t ext4 did not report the missing helper"; }
+[ "$(grep -E -x '(fsck\..+|e2fsck|dosfsck|fsck\.vfat)' "$WORK/list.txt")" = fsck.minix ] || die "fsck.minix is not the only checker built in; the page says it is"
 # Config values the page's sentences rest on.
-for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL; do
+for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL CONFIG_ASH_ECHO CONFIG_ASH_PRINTF CONFIG_ASH_TEST; do
     grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
 done
 for sym in CONFIG_FEATURE_SH_STANDALONE CONFIG_FEATURE_PREFER_APPLETS CONFIG_FEATURE_GPT_LABEL; do
@@ -472,11 +473,9 @@ loaded_list busybox_unstripped.map | tagged >"$WORK/loaded.txt"
 searched_list busybox_unstripped.map | tagged >"$WORK/searched.txt"
 included_list busybox_unstripped.map | tagged >"$WORK/included.txt"
 [ -s "$WORK/loaded.txt" ] && [ -s "$WORK/included.txt" ] || die "the link map inventory is empty"
-grep -E -q '^libgcc-static-[0-9.]+:crtbeginS\.o$' "$WORK/loaded.txt" && grep -E -q '^libgcc-static-[0-9.]+:crtendS\.o$' "$WORK/loaded.txt" \
-    || die "the loaded list lacks GCC's crtbeginS.o and crtendS.o (package libgcc-static)"
-grep -E -q '^musl-dev-[0-9.]+:libc\.a$' "$WORK/included.txt" || die "the included list lacks musl-dev's libc.a"
 musl_pkg="$(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ { print $1; exit }')"
 musl_ver="$(printf '%s' "$musl_pkg" | sed 's/^musl-//; s/-r[0-9]*$//')"
+[ -s "$REPO/licenses/musl-version" ] || die "licenses/musl-version is missing"
 MUSL_PIN="$(cat "$REPO/licenses/musl-version")"
 for l in loaded searched included; do
     grep -q '^:' "$WORK/$l.txt" && die "a file in the $l inventory has no owning Alpine package: $(grep '^:' "$WORK/$l.txt" | head -3 | tr '\n' ' ')"
@@ -490,6 +489,9 @@ if [ "$BOOTSTRAP" = 1 ]; then
     echo "BOOTSTRAP: constants printed; not a real build"
     exit 1
 fi
+grep -E -q '^libgcc-static-[0-9.]+:crtbeginS\.o$' "$WORK/loaded.txt" && grep -E -q '^libgcc-static-[0-9.]+:crtendS\.o$' "$WORK/loaded.txt" \
+    || die "the loaded list lacks GCC's crtbeginS.o and crtendS.o (package libgcc-static)"
+grep -E -q '^musl-dev-[0-9.]+:libc\.a$' "$WORK/included.txt" || die "the included list lacks musl-dev's libc.a"
 if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ] || [ -z "$EXPECTED_SEARCHED" ]; then
     # A normal build with the constants still unset prints what it observed,
     # so a PR run on a new architecture yields them without a bootstrap run.

@@ -87,11 +87,15 @@ jobs:
         env:
           DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
           PUBLISH: ${{ inputs.publish }}
+          BOOTSTRAP_INPUT: ${{ inputs.bootstrap }}
           INPUT_VERSION: ${{ inputs.version }}
           SOURCE_VERSION: ${{ needs.source.outputs.version }}
         run: |
           if [ "$PUBLISH" = true ] && [ -n "$DOCS_BINARY_COMMIT" ]; then
             echo "publish=true together with docs_binary_commit: the release job would be skipped; drop one of them"; exit 1
+          fi
+          if [ "$PUBLISH" = true ] && [ "$BOOTSTRAP_INPUT" = true ]; then
+            echo "publish=true together with bootstrap=true: the release job would be skipped; drop one of them"; exit 1
           fi
           [ -z "$INPUT_VERSION" ] || [ "$INPUT_VERSION" = "$SOURCE_VERSION" ] || { echo "version input $INPUT_VERSION is not the version pinned in sha256sums ($SOURCE_VERSION)"; exit 1; }
           if [ -n "$DOCS_BINARY_COMMIT" ]; then
@@ -103,6 +107,7 @@ jobs:
           VERSION: ${{ inputs.version || needs.source.outputs.version }}
           BOOTSTRAP: ${{ inputs.bootstrap && '1' || '0' }}
           DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           docker pull -q alpine:3.24
@@ -111,7 +116,7 @@ jobs:
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
             -e DOCS_DATE_EPOCH="$(git log -1 --format=%ct)" \
-            -e DOCS_COMMIT="$(git rev-parse 'HEAD^{commit}')" \
+            -e DOCS_COMMIT="${PR_HEAD:-$(git rev-parse 'HEAD^{commit}')}" \
             -e ALPINE_IMAGE="$ALPINE_IMAGE" -e BOOTSTRAP -e DOCS_BINARY_COMMIT \
             -v "$PWD:/w" -w /w "$ALPINE_IMAGE" \
             sh build.sh "$VERSION"
@@ -140,7 +145,9 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Links in both READMEs (shared URL rule)
-        run: . ./.github/url-check.sh && check_urls compare "$VERSION" docs/README.md README.md
+        run: |
+          f="release-notes/v$VERSION.md"; set -- docs/README.md README.md; [ ! -f "$f" ] || set -- "$@" "$f"
+          . ./.github/url-check.sh && check_urls compare "$VERSION" "$@"
       - name: The page renders as written
         run: |
           html="$(gh api markdown -F mode=markdown -F text=@docs/README.md)"

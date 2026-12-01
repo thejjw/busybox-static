@@ -67,7 +67,7 @@ check_urls() {
                                 *) echo "deferred until published: $u" ;;
                             esac ;;
                         release-post)
-                            case "$u" in *"/releases/download/v$version/"*) fetch error "$u" ranged ;; *) fetch error "$u" ;; esac ;;
+                            case "$u" in *"/releases/download/v$version/"*|*releases/latest/download/*) fetch error "$u" ranged ;; *) fetch error "$u" ;; esac ;;
                     esac ;;
                 *) case "$u" in *github.com/*) fetch error "$u" ;; *) fetch warn "$u" ;; esac ;;
             esac
