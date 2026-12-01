@@ -91,26 +91,33 @@ They are printed by a bootstrap run:
 as the matrix, both architectures), or `BOOTSTRAP=1 sh build.sh <version>` in
 a container; the run is red by design. Copy the printed values into
 `build.sh`; the commit that does so records which bootstrap run they came from.
-An upstream or Alpine bump is expected to break one of them; that is the point.
+An upstream bump is expected to break one of them; that is the point. None of
+them depends on Alpine's version.
 
 - `NOUSAGE`: applets in `--list` with no usage text, so no entry in the
   reference and "No help available" from `--help`.
 - `HEAD1`: the `=head1` sequence of the assembled reference.
 - `MIN_OPTION_LINES`: lower bound for option lines in BusyBox.txt (a reflow
   of the usage text drops below it).
-- `INVENTORY_LOADED_<arch>`, `INVENTORY_INCLUDED_<arch>`,
-  `INVENTORY_SEARCHED_<arch>`: what the final link loaded from Alpine
-  packages, which archives contributed members, and every archive named on
-  the link, as `package-version:file`.
-- `licenses/musl-version`: the musl the MIT notice in `LICENSE.musl` belongs
-  to (an Alpine rebuild of the same musl passes; a musl release bump does not).
+- `licenses/musl-version`: the musl version whose COPYRIGHT the vendored
+  `LICENSE.musl` was last compared with. A build that links another musl
+  fetches that release's official tarball and compares the notice: equal text
+  passes and asks for this file to be bumped, different text fails.
+
+Alpine is not pinned. The workflow builds in `alpine:3`, resolved once per
+run so both architectures use one digest, which `build-info.txt` records. What
+the link uses is checked by package name, not version: every object and
+archive must come from musl-dev, libgcc-static or gcc, the packages the page's
+licence paragraph names. A new Alpine that links the same kind of objects
+changes only the versions in `build-info.txt`.
 
 ## Build a new BusyBox release
 
 Nothing runs on a schedule. Only the current version's tarball is kept in
-the tree; earlier tags keep theirs, so earlier releases stay buildable as
-long as Alpine 3.24 ships the same toolchain; otherwise the `INVENTORY_*`
-constants report the drift.
+the tree; earlier tags keep theirs, so earlier releases stay buildable: a tag
+run of a published release builds with the Alpine image recorded in its
+`build-info.txt`, so a re-run reproduces the same toolchain, and
+`-f alpine_image=alpine:3.24` builds with any image by hand.
 
 1. From <https://busybox.net/downloads/>, take the new tarball, the `.sig`
    published beside it, and the hash published beside it.
@@ -119,10 +126,10 @@ constants report the drift.
    `<sha256>  busybox-<version>.tar.bz2`.
 3. Update the version strings and the source sha256 in `README.md` and
    `docs/README.md` (the build refuses any other value), commit on a branch,
-   push it, and dispatch `bootstrap=true` on it (see Constants): the x86_64
-   constants are printed by a local bootstrap too, the aarch64 ones by CI or
-   by a local bootstrap on an aarch64 host. Copy the printed values into
-   `build.sh` and open the PR.
+   push it, and dispatch `bootstrap=true` on it (see Constants), or run
+   `BOOTSTRAP=1 sh build.sh <version>` in a container; the constants do not
+   depend on the architecture. Copy the printed values into `build.sh` and
+   open the PR.
 4. Tag the merge commit immediately after merging a version bump (on a
    protected branch the tag can only follow the merge), because the
    READMEs' tag-specific links only resolve once the release exists.

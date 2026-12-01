@@ -27,7 +27,6 @@ SIGNER="C9E9416F76E610DBD09D040F47B70C55ACC9965B"
 BOOTSTRAP="${BOOTSTRAP:-0}"
 COMMIT="${DOCS_COMMIT:-unknown}"            # commit this build comes from
 BINARY_COMMIT="${DOCS_BINARY_COMMIT:-}"     # fallback path only: commit of the published binaries
-ARCH_ID="$(printf '%s\n' "$ARCH" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')"
 
 # ---- hand-fixed constants -------------------------------------------------
 # Printed by `BOOTSTRAP=1 sh build.sh <version>` (see README.md, "Constants").
@@ -45,14 +44,6 @@ HEAD1="NAME|SYNTAX|DESCRIPTION|USAGE|COMMON OPTIONS|VERSION|COMMANDS|COMMAND DES
 # Lower bound for the number of option lines (indent + "-") in BusyBox.txt
 # (1533 observed); catches a reflow of the usage text.
 MIN_OPTION_LINES=1500
-# Link-map inventory per architecture: what the final link loaded from Alpine
-# packages, as "owning-package-version:file" (the -rN revision stripped).
-INVENTORY_LOADED_X86_64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
-INVENTORY_INCLUDED_X86_64="musl-dev-1.2.6:libc.a"
-INVENTORY_LOADED_AARCH64="libgcc-static-15.2.0:crtbeginS.o libgcc-static-15.2.0:crtendS.o musl-dev-1.2.6:crti.o musl-dev-1.2.6:crtn.o musl-dev-1.2.6:rcrt1.o"
-INVENTORY_INCLUDED_AARCH64="libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a"
-INVENTORY_SEARCHED_X86_64="gcc-15.2.0:libgcc_eh.a libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a musl-dev-1.2.6:libssp_nonshared.a"
-INVENTORY_SEARCHED_AARCH64="gcc-15.2.0:libgcc_eh.a libgcc-static-15.2.0:libgcc.a musl-dev-1.2.6:libc.a musl-dev-1.2.6:libssp_nonshared.a"
 # ---------------------------------------------------------------------------
 
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -61,9 +52,6 @@ die() { echo "build.sh: $*" >&2; exit 1; }
 # the point where it prints the constants.
 page_fail() { if [ "$BOOTSTRAP" = 1 ]; then echo "warning (bootstrap): $*"; else die "$*"; fi; }
 
-eval "EXPECTED_LOADED=\"\${INVENTORY_LOADED_$ARCH_ID:-}\""
-eval "EXPECTED_INCLUDED=\"\${INVENTORY_INCLUDED_$ARCH_ID:-}\""
-eval "EXPECTED_SEARCHED=\"\${INVENTORY_SEARCHED_$ARCH_ID:-}\""
 
 apk add --no-cache build-base gnupg xz linux-headers perl >/dev/null
 
@@ -482,39 +470,41 @@ included_list busybox_unstripped.map | tagged >"$WORK/included.txt"
 [ -s "$WORK/loaded.txt" ] && [ -s "$WORK/included.txt" ] || die "the link map inventory is empty"
 musl_pkg="$(apk list --installed 2>/dev/null | awk '$1 ~ /^musl-[0-9]/ { print $1; exit }')"
 musl_ver="$(printf '%s' "$musl_pkg" | sed 's/^musl-//; s/-r[0-9]*$//')"
-[ -s "$REPO/licenses/musl-version" ] || die "licenses/musl-version is missing"
-MUSL_PIN="$(cat "$REPO/licenses/musl-version")"
 for l in loaded searched included; do
     grep -q '^:' "$WORK/$l.txt" && die "a file in the $l inventory has no owning Alpine package: $(grep '^:' "$WORK/$l.txt" | head -3 | tr '\n' ' ')"
 done
+# Every object and archive the link used must belong to one of the three
+# packages the page's licence paragraph names. Versions are recorded in
+# build-info.txt, never pinned: a new Alpine release that links the same kind
+# of objects changes nothing here, one that links anything else does.
+for l in loaded searched included; do
+    bad="$(cut -d: -f1 "$WORK/$l.txt" | sed 's/-[0-9][0-9.]*$//' | sort -u | { grep -v -x -e musl-dev -e libgcc-static -e gcc || [ $? -eq 1 ]; })"
+    [ -z "$bad" ] || die "$l inventory names a package other than musl-dev, libgcc-static and gcc: $bad"
+done
 if [ "$BOOTSTRAP" = 1 ]; then
-    echo "MUSL_PIN observed: $musl_ver (licenses/musl-version says $MUSL_PIN)"
-    echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
-    echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
-    echo "INVENTORY_SEARCHED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/searched.txt" | sed 's/ $//')\""
-    echo "archives searched without members included: $(comm -23 "$WORK/searched.txt" "$WORK/included.txt" | tr '\n' ' ')"
+    echo "musl observed: $musl_ver; archives searched without members included: $(comm -23 "$WORK/searched.txt" "$WORK/included.txt" | tr '\n' ' ')"
     echo "BOOTSTRAP: constants printed; not a real build"
     exit 1
 fi
 grep -E -q '^libgcc-static-[0-9.]+:crtbeginS\.o$' "$WORK/loaded.txt" && grep -E -q '^libgcc-static-[0-9.]+:crtendS\.o$' "$WORK/loaded.txt" \
     || die "the loaded list lacks GCC's crtbeginS.o and crtendS.o (package libgcc-static)"
 grep -E -q '^musl-dev-[0-9.]+:libc\.a$' "$WORK/included.txt" || die "the included list lacks musl-dev's libc.a"
-if [ -z "$EXPECTED_LOADED" ] || [ -z "$EXPECTED_INCLUDED" ] || [ -z "$EXPECTED_SEARCHED" ]; then
-    # A normal build with the constants still unset prints what it observed,
-    # so a PR run on a new architecture yields them without a bootstrap run.
-    echo "INVENTORY_LOADED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/loaded.txt" | sed 's/ $//')\""
-    echo "INVENTORY_INCLUDED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/included.txt" | sed 's/ $//')\""
-    echo "INVENTORY_SEARCHED_$ARCH_ID=\"$(tr '\n' ' ' <"$WORK/searched.txt" | sed 's/ $//')\""
-    die "link-map inventory constants for $ARCH are empty; copy the lines above into build.sh"
-fi
-printf '%s\n' $EXPECTED_LOADED | sort >"$WORK/expected-loaded.txt"
-printf '%s\n' $EXPECTED_INCLUDED | sort >"$WORK/expected-included.txt"
-printf '%s\n' $EXPECTED_SEARCHED | sort >"$WORK/expected-searched.txt"
-cmp -s "$WORK/loaded.txt" "$WORK/expected-loaded.txt" || die "loaded inventory differs from the constant: $(tr '\n' ' ' <"$WORK/loaded.txt")"
-cmp -s "$WORK/included.txt" "$WORK/expected-included.txt" || die "included inventory differs from the constant: $(tr '\n' ' ' <"$WORK/included.txt")"
-cmp -s "$WORK/searched.txt" "$WORK/expected-searched.txt" || die "searched archives differ from the constant: $(tr '\n' ' ' <"$WORK/searched.txt")"
-[ "$musl_ver" = "$MUSL_PIN" ] || die "musl $musl_ver differs from the licenses/musl-version pin $MUSL_PIN; re-check LICENSE.musl"
+# The MIT notice shipped as LICENSE.musl must be the one of the musl actually
+# linked. licenses/musl-version records the version it was last compared with;
+# only when another version is linked is that release's COPYRIGHT fetched from
+# the official tarball Alpine builds from and compared with the vendored copy.
 [ -s "$REPO/licenses/musl-COPYRIGHT" ] || die "licenses/musl-COPYRIGHT is missing"
+[ -s "$REPO/licenses/musl-version" ] || die "licenses/musl-version is missing"
+MUSL_VERIFIED="$(cat "$REPO/licenses/musl-version")"
+if [ "$musl_ver" != "$MUSL_VERIFIED" ]; then
+    wget -q -O "$WORK/musl.tar.gz" "https://musl.libc.org/releases/musl-$musl_ver.tar.gz" \
+        || die "musl $musl_ver is linked (licenses/musl-version says $MUSL_VERIFIED) and musl-$musl_ver.tar.gz could not be fetched to compare the notice"
+    tar -xzOf "$WORK/musl.tar.gz" "musl-$musl_ver/COPYRIGHT" >"$WORK/musl-COPYRIGHT" \
+        || die "musl-$musl_ver.tar.gz holds no COPYRIGHT file"
+    cmp -s "$WORK/musl-COPYRIGHT" "$REPO/licenses/musl-COPYRIGHT" \
+        || die "musl $musl_ver's COPYRIGHT differs from licenses/musl-COPYRIGHT; update it, then licenses/musl-version"
+    echo "note: musl $musl_ver's COPYRIGHT equals licenses/musl-COPYRIGHT; set licenses/musl-version to $musl_ver"
+fi
 
 # 10. The artifact: one directory, twelve entries flat next to the binary.
 NAME="busybox-$VERSION-$ARCH-linux-musl"
