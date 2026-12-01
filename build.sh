@@ -236,8 +236,8 @@ fi
 # 6. The example in docs/README.md is the tar.xz smoke test: it is extracted
 #    from the page and run three times (as written, then once per alternative),
 #    each in a fresh fixture directory holding busybox, the archive, the files
-#    it was made from and the extracted script, with PATH restricted to a
-#    directory that holds only a mkdir symlink (a bare applet name then fails).
+#    it was made from and the extracted script, with PATH set to an empty
+#    directory (a bare applet name then fails).
 PAGE="$REPO/docs/README.md"
 [ -s "$PAGE" ] || die "docs/README.md is missing"
 [ "$(grep -c '^```' "$PAGE")" -eq 2 ] || die "docs/README.md must hold exactly one fenced block"
@@ -331,7 +331,8 @@ grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or director
     || { cat "$WORK/fsck2.out"; die "busybox fsck -t ext4 did not report the missing helper"; }
 [ "$(grep -E -x '(fsck\..+|e2fsck|dosfsck|fsck\.vfat)' "$WORK/list.txt")" = fsck.minix ] || die "fsck.minix is not the only checker built in; the page says it is"
 readelf -h busybox | grep -q 'Type:.*DYN' || die "busybox is not a PIE; the page says static PIE"
-./busybox xz -c </dev/null >/dev/null 2>&1 && die "busybox xz compresses; the page says it only decompresses"
+./busybox xz -c </dev/null >/dev/null 2>"$WORK/xz.err" && die "busybox xz compresses; the page says it only decompresses"
+grep -q -i 'usage' "$WORK/xz.err" || die "busybox xz -c failed for another reason: $(cat "$WORK/xz.err")"
 # Config values the page's sentences rest on.
 for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL CONFIG_ASH_ECHO CONFIG_ASH_PRINTF CONFIG_ASH_TEST CONFIG_ASH_BASH_COMPAT CONFIG_FEATURE_INSTALLER; do
     grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
@@ -525,7 +526,7 @@ grep -v -E '^# [A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-
     .config >"$WORK/$NAME/config"
 [ "$(wc -l <.config)" -eq $(( $(wc -l <"$WORK/$NAME/config") + 1 )) ] \
     || die "the kconfig timestamp line was not found in .config"
-grep -q '^CONFIG_STATIC=y$' "$WORK/$NAME/config"
+grep -q '^CONFIG_STATIC=y$' "$WORK/$NAME/config" || die "the packaged config lost CONFIG_STATIC=y"
 install -m 644 LICENSE "$WORK/$NAME/LICENSE"
 install -m 644 "$REPO/licenses/musl-COPYRIGHT" "$WORK/$NAME/LICENSE.musl" || die "cannot install LICENSE.musl"
 install -m 644 "$REPO/build.sh" "$WORK/$NAME/build.sh"

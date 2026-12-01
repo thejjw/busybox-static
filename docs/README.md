@@ -72,7 +72,7 @@ and put that directory on PATH. Always pass the directory, append it to PATH
 (never prepend, or the host's own tools get shadowed for the rest of the
 session), and note that the install needs /proc mounted:
 
-    mkdir -p "$HOME/bb" && ./busybox --install -s "$HOME/bb"
+    ./busybox mkdir -p "$HOME/bb" && ./busybox --install -s "$HOME/bb"
     PATH="$PATH:$HOME/bb"
 
 Inside "./busybox sh", plain command names run the host's tools, or nothing on a
@@ -113,8 +113,8 @@ server. Verify checksums either way.
 No entry: `ascii`, `dnsdomainname`, `egrep`, `false`, `fgrep`, `linux32`,
 `linux64`, `linuxrc`, `lsscsi`, `lsusb`, `pipe_progress`, `test`, `tree`,
 `true`, `[` and `[[` have no entry in the generated reference because they
-carry no usage text of their own; nor in upstream's page, which is generated
-the same way.
+carry no usage text of their own, and none in upstream's page either, which
+is generated the same way.
 
 egrep and fgrep still work despite having no entry; their options are those of
 grep (egrep is grep -E, fgrep is grep -F).

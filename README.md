@@ -75,13 +75,13 @@ headers no longer carry the CBQ definitions it uses. The reference docs are
 generated from the same build and the build checks them against the binary
 (every `=head2` heading is an applet of `busybox --list`, and every applet
 without one is on the NOUSAGE list or starts with a character other than a
-lowercase letter),
-checks the hand-written page (applet names, versions, hashes, the Markdown
-rules that keep it rendering as written) and executes the page's example
-three times as the tar.xz smoke test. `build-info.txt` records, from the link
-map, every object and archive that went into the binary with the Alpine
-package that owns it. Each architecture is built and tested on a native
-runner, and both architectures' docs and config are compared before a release.
+lowercase letter), checks the hand-written page (applet names, versions,
+hashes, the Markdown rules that keep it rendering as written) and executes
+the page's example three times as the tar.xz smoke test. `build-info.txt`
+records, from the link map, every object and archive that went into the binary
+with the Alpine package that owns it. Each architecture is built and tested on
+a native runner, and both architectures' docs and config are compared before
+a release.
 
 ## Constants
 
@@ -108,7 +108,9 @@ An upstream or Alpine bump is expected to break one of them; that is the point.
 ## Build a new BusyBox release
 
 Nothing runs on a schedule. Only the current version's tarball is kept in
-the tree; earlier tags keep theirs, so earlier releases stay buildable.
+the tree; earlier tags keep theirs, so earlier releases stay buildable as
+long as Alpine 3.24 ships the same toolchain; otherwise the `INVENTORY_*`
+constants report the drift.
 
 1. From <https://busybox.net/downloads/>, take the new tarball, the `.sig`
    published beside it, and the hash published beside it.

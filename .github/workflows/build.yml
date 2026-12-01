@@ -216,11 +216,10 @@ jobs:
             cat /tmp/gh-err.txt; exit 1
           fi
           obj="$(printf '%s' "$ref" | jq -r '.object')"
-          if [ "$(printf '%s' "$obj" | jq -r '.type')" = tag ]; then
-            commit="$(gh api "repos/$GH_REPO/git/tags/$(printf '%s' "$obj" | jq -r '.sha')" | jq -r '.object.sha')"
-          else
-            commit="$(printf '%s' "$obj" | jq -r '.sha')"
-          fi
+          while [ "$(printf '%s' "$obj" | jq -r '.type')" = tag ]; do   # peel annotated tags, nested or not
+            obj="$(gh api "repos/$GH_REPO/git/tags/$(printf '%s' "$obj" | jq -r '.sha')" | jq -c '.object')"
+          done
+          commit="$(printf '%s' "$obj" | jq -r '.sha')"
           [ "$commit" = "$(git rev-parse 'HEAD^{commit}')" ] || { echo "tag v$VERSION points at $commit, not at the built commit $(git rev-parse 'HEAD^{commit}')"; exit 1; }
       - name: Assemble the release
         run: |
@@ -238,6 +237,10 @@ jobs:
             echo "Static musl builds of BusyBox $VERSION for Linux x86_64 and aarch64, built from the official"
             echo "release tarball (hash and maintainer signature verified in CI) with Alpine's toolchain."
             echo
+            if [ -f "release-notes/v$VERSION.md" ]; then
+              echo "This release has its own notes; they follow the applet list at the end of this page."
+              echo
+            fi
             echo 'Each archive holds one directory with `busybox` (mode 755), its `config`, `build.sh`, `build.yml`,'
             echo '`build-info.txt`, `README.md` (how to use it), the generated reference (`BusyBox.txt`, `busybox.1`,'
             echo '`BusyBox.html`), `applets.txt`, and the licenses (`LICENSE`, `LICENSE.musl`).'
