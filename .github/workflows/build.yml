@@ -1,33 +1,56 @@
-# Builds static musl BusyBox for x86_64 and aarch64 and publishes the
-# binaries as a GitHub release. The upstream source tarball lives in
-# sources/, and every push checks it against its published hash and the
-# maintainer's signature. The builds themselves run only when a tag named
-# v<version> is pushed, or by hand with a version (publish off = build only).
-# Nothing runs on a schedule: a new BusyBox release is built when its tarball
-# and signature replace the previous ones and the tag is pushed.
+# Builds static musl BusyBox for x86_64 and aarch64 and publishes the binaries,
+# their generated reference documentation and the BusyBox source as a GitHub
+# release. The upstream source tarball lives in sources/, and every push checks
+# it against its published hash and the maintainer's signature. The builds run
+# on pull requests, pushes to main, tags named v<version> (which publish) and
+# by hand (publish off = build only; bootstrap on = print the constants that
+# build.sh expects, see README.md). This file and .github/url-check.sh are
+# CI only: the archive's build.yml copy is there for reference. Nothing runs
+# on a schedule: a new BusyBox release is built when its tarball and signature
+# replace the previous ones and the tag is pushed.
 name: Build and release
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
       version:
-        description: "BusyBox version to build (example: 1.38.0)"
-        required: true
+        description: "BusyBox version to build (example: 1.38.0); default: the version in sha256sums"
+        required: false
+        default: ""
       publish:
-        description: "Create the GitHub release and its tag v<version>"
+        description: "Publish to tag v<version> (the tag must already exist at this commit)"
         type: boolean
         default: false
+      bootstrap:
+        description: "Print build.sh's hand-fixed constants for each architecture and stop (the run is red by design)"
+        type: boolean
+        default: false
+      docs_binary_commit:
+        description: "Fallback only: commit the published binaries were built from (40 hex); the release job refuses to run"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
   source:
     name: Verify the pinned source
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      - name: Version pinned in sha256sums
+        id: version
+        run: |
+          v="$(sed -n 's/^[0-9a-f]\{64\}  busybox-\([0-9.]*\)\.tar\.bz2$/\1/p' sha256sums)"
+          [ -n "$v" ] && [ "$(printf '%s\n' $v | wc -l)" -eq 1 ] || { echo "sha256sums must pin exactly one version (busybox-<version>.tar.bz2)"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Hash and maintainer signature of the vendored tarballs
         run: |
           cd sources
@@ -44,7 +67,6 @@ jobs:
   build:
     name: Build ${{ matrix.arch }}
     needs: source
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
     strategy:
@@ -58,62 +80,272 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false   # the tree is mounted into the build container
+      - name: Inputs
+        env:
+          DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
+          PUBLISH: ${{ inputs.publish }}
+          BOOTSTRAP_INPUT: ${{ inputs.bootstrap }}
+          INPUT_VERSION: ${{ inputs.version }}
+          SOURCE_VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          if [ "$PUBLISH" = true ] && [ -n "$DOCS_BINARY_COMMIT" ]; then
+            echo "publish=true together with docs_binary_commit: the release job would be skipped; drop one of them"; exit 1
+          fi
+          if [ "$PUBLISH" = true ] && [ "$BOOTSTRAP_INPUT" = true ]; then
+            echo "publish=true together with bootstrap=true: the release job would be skipped; drop one of them"; exit 1
+          fi
+          [ -z "$INPUT_VERSION" ] || [ "$INPUT_VERSION" = "$SOURCE_VERSION" ] || { echo "version input $INPUT_VERSION is not the version pinned in sha256sums ($SOURCE_VERSION)"; exit 1; }
+          if [ -n "$DOCS_BINARY_COMMIT" ]; then
+            printf '%s' "$DOCS_BINARY_COMMIT" | grep -E -q '^[0-9a-f]{40}$' || { echo "docs_binary_commit must be a 40-hex commit SHA"; exit 1; }
+            git cat-file -e "$DOCS_BINARY_COMMIT^{commit}" || { echo "docs_binary_commit is not a commit in this repository"; exit 1; }
+          fi
       - name: Build and test in Alpine
         env:
-          REF: ${{ inputs.version || github.ref_name }}
+          VERSION: ${{ inputs.version || needs.source.outputs.version }}
+          BOOTSTRAP: ${{ inputs.bootstrap && '1' || '0' }}
+          DOCS_BINARY_COMMIT: ${{ inputs.docs_binary_commit }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          VERSION="${REF#v}"
           test "$(uname -m)" = "${{ matrix.arch }}"
+          docker pull -q alpine:3.24
+          ALPINE_IMAGE="$(docker inspect --format '{{index .RepoDigests 0}}' alpine:3.24)"
+          # A PR run names the PR head commit: GitHub's merge commit disappears
+          # once the PR closes, while the tree built is that head merged into main.
           docker run --rm \
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
-            -v "$PWD:/w" -w /w alpine:3.24 \
+            -e DOCS_DATE_EPOCH="$(git log -1 --format=%ct "${PR_HEAD:-HEAD}")" \
+            -e DOCS_COMMIT="${PR_HEAD:-$(git rev-parse 'HEAD^{commit}')}" \
+            -e ALPINE_IMAGE="$ALPINE_IMAGE" -e BOOTSTRAP -e DOCS_BINARY_COMMIT \
+            -v "$PWD:/w" -w /w "$ALPINE_IMAGE" \
             sh build.sh "$VERSION"
       - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.bootstrap }}
         with:
           name: busybox-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
-  release:
-    name: Release
-    needs: build
-    if: github.event_name == 'push' || inputs.publish
-    permissions:
-      contents: write
+  compare:
+    name: Compare architectures, check links and rendering
+    needs: [source, build]
+    if: ${{ !inputs.bootstrap }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version || needs.source.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: busybox-*
           path: dist
           merge-multiple: true
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          REF: ${{ inputs.version || github.ref_name }}
+      - name: Links in the READMEs and release notes (shared URL rule)
         run: |
-          VERSION="${REF#v}"
-          cd dist
-          ls -l
-          sha256sum busybox-*-linux-musl.tar.gz > SHA256SUMS
+          f="release-notes/v$VERSION.md"; set -- docs/README.md README.md; [ ! -f "$f" ] || set -- "$@" "$f"
+          . ./.github/url-check.sh && check_urls compare "$VERSION" "$@"
+      - name: The page renders as written
+        run: |
+          html="$(gh api markdown -F mode=markdown -F text=@docs/README.md)"
+          count() { printf '%s' "$html" | grep -o -E "$1" | wc -l || true; }
+          # Indented blocks counted the CommonMark way: lines that are indented
+          # or blank, until a line that is neither.
+          indented="$(awk '/^```/ { fence = !fence; open = 0; next } fence { next } /^    / { if (!open) n++; open = 1; next } /^$/ { next } { open = 0 } END { print n }' docs/README.md)"
+          headings="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { next } /^#+ / { n++ } END { print n }' docs/README.md)"
+          echo "indented blocks: $indented, headings: $headings, <pre>: $(count '<pre[ >]')"
+          [ "$(count '<pre[ >]')" -eq $((indented + 1)) ] || { echo "pre count differs from indented blocks plus the fenced block"; exit 1; }
+          [ "$(count '<(ul|ol|em|strong|del|blockquote|hr|math-renderer)[ >]')" -eq 0 ] || { echo "the rendered page has a list, emphasis, strike, quote, rule or math block"; exit 1; }
+          [ "$(count '<h[1-6][ >]')" -eq "$headings" ] || { echo "heading count differs"; exit 1; }
+      - name: Both architectures produced the same docs and config
+        run: |
+          for a in x86_64 aarch64; do
+            mkdir -p "$a"
+            tar -xzf "dist/busybox-$VERSION-$a-linux-musl.tar.gz" -C "$a"
+          done
+          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
+          status=0
+          for f in config BusyBox.txt busybox.1 BusyBox.html applets.txt; do
+            cmp "x86_64/$x/$f" "aarch64/$n/$f" || { echo "$f differs between x86_64 and aarch64"; status=1; }
+          done
+          if [ $status -ne 0 ]; then
+            echo "--- toolchain lines ---"; grep -h -E '^(musl|gcc|toolchain packages|alpine image):' "x86_64/$x/build-info.txt" "aarch64/$n/build-info.txt"
+            exit 1
+          fi
+
+  release:
+    name: Release
+    needs: [source, compare]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+      || (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.bootstrap && inputs.docs_binary_commit == '')
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.source.outputs.version }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # the write token is used through gh only
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: busybox-*
+          path: dist
+          merge-multiple: true
+      - name: Tag binding
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "tag $GITHUB_REF_NAME does not match the pinned version v$VERSION"; exit 1; }
+          fi
+          # Peel the annotated tag to the commit it points at.
+          if ! ref="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" 2>/tmp/gh-err.txt)"; then
+            if grep -q '404' /tmp/gh-err.txt; then
+              echo "push tag v$VERSION first: publish requires the tag and never creates it"; exit 1
+            fi
+            cat /tmp/gh-err.txt; exit 1
+          fi
+          obj="$(printf '%s' "$ref" | jq -r '.object')"
+          while [ "$(printf '%s' "$obj" | jq -r '.type')" = tag ]; do   # peel annotated tags, nested or not
+            obj="$(gh api "repos/$GH_REPO/git/tags/$(printf '%s' "$obj" | jq -r '.sha')" | jq -c '.object')"
+          done
+          commit="$(printf '%s' "$obj" | jq -r '.sha')"
+          [ "$commit" = "$(git rev-parse 'HEAD^{commit}')" ] || { echo "tag v$VERSION points at $commit, not at the built commit $(git rev-parse 'HEAD^{commit}')"; exit 1; }
+      - name: Assemble the release
+        run: |
+          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
+          mkdir -p release && cd dist
+          tar -xzf "$x.tar.gz" "$x/BusyBox.txt" "$x/busybox.1" "$x/BusyBox.html" "$x/applets.txt" "$x/build-info.txt"
+          cd ..
+          cp "dist/$x/BusyBox.txt" "dist/$x/busybox.1" "dist/$x/BusyBox.html" "dist/$x/applets.txt" release/
+          cp "sources/busybox-$VERSION.tar.bz2" "sigs/busybox-$VERSION.tar.bz2.sig" release/
+          ( cd release && sha256sum "busybox-$VERSION.tar.bz2" > "busybox-$VERSION.tar.bz2.sha256" )
+          ( cd release && sha256sum BusyBox.txt busybox.1 BusyBox.html applets.txt > DOCS-SHA256SUMS )
+          ( cd dist && sha256sum "$x.tar.gz" "$n.tar.gz" > ../release/SHA256SUMS )
+          ls -l release
           {
-            echo "Static musl builds of BusyBox $VERSION for Linux, built from the official"
-            echo "release tarball (hash and PGP signature verified in CI) with Alpine's toolchain."
-            echo 'Each .tar.gz holds one directory with `busybox`, its `config`, `build-info.txt`, and the BusyBox license.'
+            echo "Static musl builds of BusyBox $VERSION for Linux x86_64 and aarch64, built from the official"
+            echo "release tarball (hash and maintainer signature verified in CI) with Alpine's toolchain."
+            echo
+            if [ -f "release-notes/v$VERSION.md" ]; then
+              echo "This release has its own notes; they follow the applet list at the end of this page."
+              echo
+            fi
+            echo 'Each archive holds one directory with `busybox` (mode 755), its `config`, `build.sh`, `build.yml`,'
+            echo '`build-info.txt`, `README.md` (how to use it), the generated reference (`BusyBox.txt`, `busybox.1`,'
+            echo '`BusyBox.html`), `applets.txt`, and the licenses (`LICENSE`, `LICENSE.musl`).'
             echo
             echo '```'
-            cat SHA256SUMS
+            cat release/SHA256SUMS
             echo '```'
             echo
-            echo 'Check with `sha256sum -c SHA256SUMS`; extract with `tar -xzf <file>`.'
-            echo "BusyBox is GPLv2. The corresponding source is the unmodified upstream tarball shipped in this tag:"
-            echo "https://github.com/$GH_REPO/raw/refs/tags/v$VERSION/sources/busybox-$VERSION.tar.bz2"
-            echo "(published at https://busybox.net/downloads/, sha256 in build-info.txt), built unmodified with"
-            echo '`make defconfig` plus `CONFIG_STATIC=y`, `tc` applet off.'
+            echo 'Check with `sha256sum -c --ignore-missing SHA256SUMS` after downloading one or both archives'
+            echo '(BusyBox'"'"'s own sha256sum has no --ignore-missing); extract with `tar -xzf <file>` and see README.md inside.'
+            echo
+            echo "**Source:** the unmodified upstream tarball \`busybox-$VERSION.tar.bz2\` is attached with its"
+            echo "signature (.sig, key C9E9416F76E610DBD09D040F47B70C55ACC9965B) and hash (.sha256)."
+            echo "BusyBox is GPL version 2. The binary also links Alpine's musl and GCC runtime objects;"
+            echo "see README.md and build-info.txt for what that implies."
+            echo
+            echo "**Toolchain** (from the x86_64 build-info.txt; aarch64 is in its archive):"
+            echo
+            echo '```'
+            grep -E '^(musl|gcc|toolchain packages|alpine image|docs):' "dist/$x/build-info.txt"
+            echo '```'
+            echo
+            echo "**Reference:** attached standalone as BusyBox.txt ($(wc -c < release/BusyBox.txt) bytes), busybox.1"
+            echo "($(wc -c < release/busybox.1) bytes), BusyBox.html ($(wc -c < release/BusyBox.html) bytes) and applets.txt;"
+            echo "the same files are inside each archive; DOCS-SHA256SUMS holds the hashes of these four standalone files. Online:"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.txt"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/busybox.1"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.html"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/applets.txt"
+            echo
+            echo "<details><summary>Applets ($(wc -l < release/applets.txt))</summary>"
+            echo
+            echo '```'
+            sed 's|.*/||' release/applets.txt | tr '\n' ' ' | fold -s -w 80
+            echo
+            echo '```'
+            echo
+            echo "</details>"
+            if [ -f "release-notes/v$VERSION.md" ]; then
+              echo
+              cat "release-notes/v$VERSION.md"
+            fi
           } > notes.md
-          gh release create "v$VERSION" -R "$GH_REPO" busybox-*-linux-musl.tar.gz SHA256SUMS \
-            --title "BusyBox $VERSION (static musl)" \
-            --notes-file notes.md \
-            --target "$GITHUB_SHA"
+      - name: Links (shared URL rule, before publishing)
+        run: |
+          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
+          printf '%s\n' "$x.tar.gz" "$n.tar.gz" SHA256SUMS BusyBox.txt busybox.1 BusyBox.html applets.txt DOCS-SHA256SUMS "busybox-$VERSION.tar.bz2" "busybox-$VERSION.tar.bz2.sig" "busybox-$VERSION.tar.bz2.sha256" > assets.txt
+          if gh release view "v$VERSION" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release view "v$VERSION" -R "$GH_REPO" --json assets --jq '.assets[].name' | sort > release-assets.txt
+            extra="$(comm -23 release-assets.txt <(sort assets.txt))"
+            [ -z "$extra" ] || { echo "the existing release holds assets this run would not replace:"; echo "$extra"; exit 1; }
+          fi
+          . ./.github/url-check.sh
+          ASSETS="$PWD/assets.txt" check_urls release-pre "$VERSION" docs/README.md README.md notes.md
+      - name: Publish
+        run: |
+          tag="v$VERSION"
+          immutable="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .immutable 2>/dev/null || true)"
+          [ "$immutable" = true ] || immutable=false
+          if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
+            echo "release $tag exists (immutable: $immutable): assets are replaced in order"
+          else
+            out="$(gh release view "$tag" -R "$GH_REPO" 2>&1)" || true
+            case "$out" in *"not found"*) ;; *) printf '%s\n' "$out"; echo "release lookup failed for another reason"; exit 1 ;; esac
+            gh release create "$tag" -R "$GH_REPO" --draft --verify-tag --title "BusyBox $VERSION (static musl)" --notes-file notes.md
+            immutable=false
+          fi
+          x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
+          if [ "$immutable" = true ]; then
+            # Immutable releases cannot be changed: a re-run is only allowed to
+            # republish identical assets, and anything else fails clearly.
+            gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.assets[] | "\(.name)\t\(.digest)"' > existing-assets.txt
+            status=0
+            for f in "dist/$x.tar.gz" "dist/$n.tar.gz" release/SHA256SUMS release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt release/DOCS-SHA256SUMS "release/busybox-$VERSION.tar.bz2" "release/busybox-$VERSION.tar.bz2.sig" "release/busybox-$VERSION.tar.bz2.sha256"; do
+              name="$(basename "$f")"; digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+              have="$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' existing-assets.txt)"
+              if [ "$have" != "$digest" ]; then echo "immutable release: $name differs from the published asset"; status=1; fi
+            done
+            [ $status -eq 0 ] || exit 1
+            echo "immutable release: every asset already matches; nothing to upload"
+            # Notes stay editable on an immutable release; the re-run still brings them up to date.
+            gh release edit "$tag" -R "$GH_REPO" --notes-file notes.md
+            exit 0
+          fi
+          # Separate calls: one call uploads its files in parallel. SHA256SUMS
+          # goes right after the archives it covers, and before everything else.
+          gh release upload "$tag" -R "$GH_REPO" --clobber "dist/$x.tar.gz" "dist/$n.tar.gz"
+          gh release upload "$tag" -R "$GH_REPO" --clobber release/SHA256SUMS
+          gh release upload "$tag" -R "$GH_REPO" --clobber release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt
+          gh release upload "$tag" -R "$GH_REPO" --clobber release/DOCS-SHA256SUMS
+          gh release upload "$tag" -R "$GH_REPO" --clobber "release/busybox-$VERSION.tar.bz2" "release/busybox-$VERSION.tar.bz2.sig" "release/busybox-$VERSION.tar.bz2.sha256"
+          latest="$(gh release list -R "$GH_REPO" --exclude-drafts --limit 20 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName' | head -1)"
+          latest_flag=""
+          if [ -n "$latest" ] && [ "$latest" != "$tag" ] && [ "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" != "$tag" ]; then
+            latest_flag="--latest=false"
+          fi
+          # Both paths end here, so an existing release always gets the new notes
+          # and a draft left behind by an interrupted run gets published.
+          gh release edit "$tag" -R "$GH_REPO" --draft=false --notes-file notes.md $latest_flag
+      - name: Links (after publishing)
+        run: |
+          gh release view "v$VERSION" -R "$GH_REPO" --json assets --jq '.assets[].name' > release-assets.txt
+          diff <(sort release-assets.txt) <(sort assets.txt) || { echo "the release's asset set differs from assets.txt"; exit 1; }
+          . ./.github/url-check.sh
+          for name in $(cat release-assets.txt); do
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/$name"
+          done > release-urls.txt
+          check_urls release-post "$VERSION" docs/README.md README.md notes.md release-urls.txt
