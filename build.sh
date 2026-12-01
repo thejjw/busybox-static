@@ -126,7 +126,7 @@ applets/usage_pod >"$WORK/usage.pod"
 if [ -n "$BINARY_COMMIT" ]; then
     DATE="$(date -u +%Y-%m-%d)"
 else
-    DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)"
+    DATE="$(date -u -d "@${DOCS_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)" || die "cannot format DOCS_DATE_EPOCH as a date"
 fi
 [ "$(grep -c -x '=head1 COMMANDS' docs/busybox_header.pod)" -eq 1 ] || die "=head1 COMMANDS not found exactly once in busybox_header.pod"
 awk '$0 == "=head1 COMMANDS" { f = 1 } { if (f) print > "header-tail.pod"; else print > "header-head.pod" }' docs/busybox_header.pod
@@ -153,18 +153,20 @@ awk '$0 == "=head1 COMMANDS" { f = 1 } { if (f) print > "header-tail.pod"; else 
 } >"$WORK/busybox.pod"
 podchecker -warnings "$WORK/busybox.pod" || die "podchecker reported errors"
 # POD errors are fatal for both converters that can make them so; outputs are
-# written to temporary files and moved into place only on success.
-export SOURCE_DATE_EPOCH="${DOCS_DATE_EPOCH:-$(date +%s)}"
-pod2text --quotes=none --errors=die "$WORK/busybox.pod" >"$WORK/BusyBox.txt.tmp"
-pod2man --quotes=none --name=BUSYBOX --section=1 --center=busybox \
+# written to temporary files and moved into place only on success. The date
+# is fixed per command only, so make never sees SOURCE_DATE_EPOCH (it would
+# also change the binary's banner).
+EPOCH="${DOCS_DATE_EPOCH:-$(date +%s)}"
+SOURCE_DATE_EPOCH="$EPOCH" pod2text --quotes=none --errors=die "$WORK/busybox.pod" >"$WORK/BusyBox.txt.tmp"
+SOURCE_DATE_EPOCH="$EPOCH" pod2man --quotes=none --name=BUSYBOX --section=1 --center=busybox \
     --release="version $VERSION" --errors=die "$WORK/busybox.pod" >"$WORK/busybox.1.tmp"
 mkdir -p "$WORK/pod2html"
-pod2html --cachedir="$WORK/pod2html" --title="BusyBox $VERSION" \
+SOURCE_DATE_EPOCH="$EPOCH" pod2html --cachedir="$WORK/pod2html" --title="BusyBox $VERSION" \
     "$WORK/busybox.pod" >"$WORK/BusyBox.html.tmp" 2>"$WORK/pod2html.log" || {
     cat "$WORK/pod2html.log"; die "pod2html failed"; }
-unset SOURCE_DATE_EPOCH
 # pod2html inserts the builder's configured perladmin address; drop it.
 grep -v '<link rev="made"' "$WORK/BusyBox.html.tmp" >"$WORK/BusyBox.html" && mv -f "$WORK/BusyBox.html" "$WORK/BusyBox.html.tmp"
+grep -q 'rev="made"' "$WORK/BusyBox.html.tmp" && die "BusyBox.html still carries a rev=made link"
 mv "$WORK/BusyBox.txt.tmp" "$WORK/BusyBox.txt"
 mv "$WORK/busybox.1.tmp" "$WORK/busybox.1"
 mv "$WORK/BusyBox.html.tmp" "$WORK/BusyBox.html"
@@ -186,11 +188,12 @@ else
     [ "$(grep -c -E '^ +-' "$WORK/BusyBox.txt")" -ge "$MIN_OPTION_LINES" ] \
         || die "BusyBox.txt has fewer option lines than MIN_OPTION_LINES (reflowed?)"
 fi
-grep -F -q "version $VERSION" "$WORK/busybox.1" && grep -E -q '^\.TH BUSYBOX 1 ' "$WORK/busybox.1" \
-    || die "busybox.1 lacks the version in its .TH line"
+grep -E '^\.TH BUSYBOX 1 ' "$WORK/busybox.1" | grep -F -q "\"version $VERSION\"" \
+    || die "busybox.1's .TH line lacks the version"
 grep -q -x 'VERSION' "$WORK/BusyBox.txt" || die "BusyBox.txt has no VERSION heading"
-# Upstream's sed newline (above) keeps the applet list apart from this sentence;
-# without it the list is reflowed into the sentence and option lines drop.
+# Upstream's sed newline (above) keeps "Options:"-style heading lines apart
+# from the option lines below them; without it those are reflowed into one
+# paragraph and the option-line count drops.
 grep -E -q '^ *Currently available applets include:$' "$WORK/BusyBox.txt" \
     || die "BusyBox.txt: the applet list is reflowed into the 'Currently available applets include:' sentence"
 grep -F -q "$VERSION" "$WORK/BusyBox.txt" || die "BusyBox.txt does not name the version"
@@ -228,8 +231,9 @@ fi
 
 # 6. The example in docs/README.md is the tar.xz smoke test: it is extracted
 #    from the page and run three times (as written, then once per alternative),
-#    in a fixture holding only busybox and the archive, with PATH restricted
-#    to a directory of applet symlinks.
+#    each in a fresh fixture directory holding busybox, the archive, the files
+#    it was made from and the extracted script, with PATH restricted to a
+#    directory of applet symlinks.
 PAGE="$REPO/docs/README.md"
 [ -s "$PAGE" ] || die "docs/README.md is missing"
 [ "$(grep -c '^```' "$PAGE")" -eq 2 ] || die "docs/README.md must hold exactly one fenced block"
@@ -241,10 +245,10 @@ for form in 'tar -xJf' 'tar -xf' 'unxz -c' '| ./busybox tar -x' 'mkdir -p out' '
     grep -F -q -- "$form" "$WORK/example.sh" || die "the example lacks: $form"
 done
 PRIMARY_LINE="$(grep -n -v '^#' "$WORK/example.sh" | grep -F 'tar -xJf' | cut -d: -f1)"
-[ "$(printf '%s\n' "$PRIMARY_LINE" | wc -l)" -eq 1 ] || die "the example needs exactly one primary tar -xJf line"
+[ -n "$PRIMARY_LINE" ] && [ "$(printf '%s\n' "$PRIMARY_LINE" | wc -l)" -eq 1 ] || die "the example needs exactly one primary tar -xJf line"
 mkdir -p "$WORK/empty"
 for d in /sbin /sbin/fs.d /sbin/fs /etc/fs /etc; do
-    [ -z "$(ls "$d"/fs.* 2>/dev/null)" ] || die "an fsck.TYPE helper is present in $d; the fsck probe would not be the no-helper case"
+    [ -z "$(ls "$d"/fsck.* 2>/dev/null)" ] || die "an fsck.TYPE helper is present in $d; the fsck probe would not be the no-helper case"
 done
 run_example() {   # $1 script, $2 fresh fixture directory
     fix="$2"
@@ -258,7 +262,7 @@ run_example() {   # $1 script, $2 fresh fixture directory
     (
         cd "$fix"
         ./busybox --install -s "$fix/bin"
-        PATH="$fix/bin" ./busybox sh -e example.sh
+        PATH="$fix/bin" ./busybox sh -e example.sh </dev/null
     )
     diff -r "$fix/payload" "$fix/out/payload" >/dev/null || die "the example did not restore the archive contents"
 }
@@ -274,6 +278,8 @@ while read -r ln; do
     run_example "$WORK/example-$i.sh" "$WORK/fix$i"
     i=$((i + 1))
 done <"$WORK/alt-lines.txt"
+[ "$i" -eq 3 ] || die "only $((i - 1)) alternatives were run"
+if [ "$BOOTSTRAP" = 1 ]; then NOUSAGE="$(tr '\n' ' ' <"$WORK/missing.txt" | sed 's/ $//')"; fi
 
 # 7. Factual claims of the page, checked against this binary and config.
 help_out() {   # sets out and rc for `busybox --help NAME`
@@ -297,21 +303,23 @@ done
 help_out tar
 [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -F -q 'tar ' || die "busybox --help tar does not print tar's usage"
 # fsck is only a front end. With no fsck.TYPE helper it reports the missing
-# helper and checks nothing, and still exits 0 (observed), so the page must
-# not tell readers to rely on its exit status. This is the no-helper case
+# helper, checks nothing, and still exits 0 (asserted below, since the page
+# tells readers not to rely on its exit status). This is the no-helper case
 # only; a system that has fsck.TYPE programs is documented, not tested.
 : >"$WORK/probe.txt"
-PATH="$WORK/empty" ./busybox fsck "$WORK/probe.txt" >"$WORK/fsck1.out" 2>&1 || true
+PATH="$WORK/empty" ./busybox fsck "$WORK/probe.txt" >"$WORK/fsck1.out" 2>&1 && rc=0 || rc=$?
+[ "$rc" -eq 0 ] || die "busybox fsck exited $rc without a helper; the page says 0"
 grep -E -q 'fsck\.[a-z0-9]+' "$WORK/fsck1.out" && grep -F -q 'No such file or directory' "$WORK/fsck1.out" \
     || { cat "$WORK/fsck1.out"; die "busybox fsck did not report a missing fsck.TYPE helper"; }
-PATH="$WORK/empty" ./busybox fsck -t ext4 "$WORK/probe.txt" >"$WORK/fsck2.out" 2>&1 || true
+PATH="$WORK/empty" ./busybox fsck -t ext4 "$WORK/probe.txt" >"$WORK/fsck2.out" 2>&1 && rc=0 || rc=$?
+[ "$rc" -eq 0 ] || die "busybox fsck -t ext4 exited $rc without a helper; the page says 0"
 grep -F -q 'fsck.ext4' "$WORK/fsck2.out" && grep -F -q 'No such file or directory' "$WORK/fsck2.out" \
     || { cat "$WORK/fsck2.out"; die "busybox fsck -t ext4 did not report the missing helper"; }
 # Config values the page's sentences rest on.
 for sym in CONFIG_USE_BB_PWD_GRP CONFIG_USE_BB_SHADOW CONFIG_FEATURE_WGET_HTTPS CONFIG_FEATURE_WGET_OPENSSL; do
     grep -q -x "$sym=y" .config || die "$sym is not set; the docs page assumes it"
 done
-for sym in CONFIG_FEATURE_SH_STANDALONE CONFIG_FEATURE_PREFER_APPLETS; do
+for sym in CONFIG_FEATURE_SH_STANDALONE CONFIG_FEATURE_PREFER_APPLETS CONFIG_FEATURE_GPT_LABEL; do
     grep -q -x "# $sym is not set" .config || die "$sym is set; the docs page assumes it is off"
 done
 
@@ -353,7 +361,7 @@ if [ "$BOOTSTRAP" != 1 ]; then
         echo "'No entry:' code spans differ from NOUSAGE plus [ and [[:"; echo "  page:   $(tr '\n' ' ' <"$WORK/noentry-have.txt")"; echo "  expected: $(tr '\n' ' ' <"$WORK/noentry-want.txt")"; exit 1; }
     # The paragraph after "No entry:" tells readers to use grep -E / grep -F if
     # and only if egrep or fgrep are among the NOUSAGE applets.
-    awk 'index($0, "No entry:") == 1 { f = 1 } f && /^$/ { p = 1; next } p && /^$/ { exit } p' "$PAGE" >"$WORK/after-noentry.txt"
+    awk 'index($0, "No entry:") == 1 { s = 1; next } s == 1 && /^$/ { s = 2; next } s == 2 && /^$/ { exit } s == 2' "$PAGE" >"$WORK/after-noentry.txt"
     case " $NOUSAGE " in *" egrep "*|*" fgrep "*) WANT_GREP=1 ;; *) WANT_GREP=0 ;; esac
     HAVE_GREP=0
     grep -F -q 'grep -E' "$WORK/after-noentry.txt" && grep -F -q 'grep -F' "$WORK/after-noentry.txt" && HAVE_GREP=1
@@ -379,9 +387,13 @@ for f in "$PAGE" "$REPO/README.md"; do
     [ "$(LC_ALL=C tr -d '\000-\177' <"$f" | wc -c)" -eq 0 ] || die "$f is not ASCII"
     [ "$(tr -dc '\r' <"$f" | wc -c)" -eq 0 ] || die "$f contains CR"
     [ "$(tr -dc '\t' <"$f" | wc -c)" -eq 0 ] || die "$f contains TAB"
-    grep -w -q -- "$N_LIST" "$f" && die "$f states the applet count $N_LIST"
+    # A bootstrap run is expected to see stale version strings and counts in
+    # the pages (the version was just bumped); it warns where a build dies.
+    page_fail() { if [ "$BOOTSTRAP" = 1 ]; then echo "warning (bootstrap): $*"; else die "$*"; fi; }
+    grep -w -q -- "$N_LIST" "$f" && page_fail "$f states the applet count $N_LIST"
     bad="$(grep -E -o '(v|busybox-)[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -x -e "v$VERSION" -e "busybox-$VERSION" || true)"
-    [ -z "$bad" ] || die "$f names other versions: $(printf '%s ' $bad)"
+    [ -z "$bad" ] || page_fail "$f names other versions: $(printf '%s ' $bad)"
+    grep -E -q '([0-9A-Fa-f]{4} +){9}[0-9A-Fa-f]{4}' "$f" && die "$f: the key fingerprint is written with spaces; write it unspaced"
     for hex in $(grep -E -o '[0-9A-Fa-f]{40,}' "$f"); do
         case "${#hex}" in
             64) grep -q -F -- "$hex" "$REPO/sha256sums" || die "$f: unknown sha256 $hex" ;;
@@ -408,7 +420,7 @@ awk '
         if ($0 ~ /^ {0,3}#{1,6}( |$)/) { prev = "H"; next }
         if ($0 ~ /^ {0,3}>/) fail("prose line starts like a blockquote")
         if ($0 ~ /^ {0,3}(-+|=+) *$/) fail("prose line looks like a setext heading")
-        if ($0 ~ /^ {0,3}(_{3,}|~{3,}|(_ *){3,})$/) fail("prose line looks like a thematic break or fence")
+        if ($0 ~ /^ {0,3}(_{3,}|(_ *){3,})$/ || $0 ~ /^ {0,3}~{3,}/) fail("prose line looks like a thematic break or fence")
         if ($0 ~ /^ {0,3}\[[^]]*\]:/) fail("prose line looks like a link reference definition")
         if ($0 ~ /<[A-Za-z\/!?]/) fail("angle-bracket tag-like text in prose (GitHub deletes it)")
         if ($0 ~ /\*/) fail("asterisk in prose")

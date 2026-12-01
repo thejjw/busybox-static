@@ -11,6 +11,8 @@ name: Build and release
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -98,7 +100,7 @@ jobs:
             -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
             -e DOCS_DATE_EPOCH="$(git log -1 --format=%ct)" \
             -e DOCS_COMMIT="$(git rev-parse 'HEAD^{commit}')" \
-            -e ALPINE_IMAGE -e BOOTSTRAP -e DOCS_BINARY_COMMIT \
+            -e ALPINE_IMAGE="$ALPINE_IMAGE" -e BOOTSTRAP -e DOCS_BINARY_COMMIT \
             -v "$PWD:/w" -w /w alpine:3.24 \
             sh build.sh "$VERSION"
       - uses: actions/upload-artifact@v7
@@ -134,7 +136,7 @@ jobs:
           # Indented blocks counted the CommonMark way: lines that are indented
           # or blank, until a line that is neither.
           indented="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { if (!open) n++; open = 1; next } /^$/ { next } { open = 0 } END { print n }' docs/README.md)"
-          headings="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { next } /^#{1,6} / { n++ } END { print n }' docs/README.md)"
+          headings="$(awk '/^```/ { fence = !fence; next } fence { next } /^    / { next } /^#+ / { n++ } END { print n }' docs/README.md)"
           echo "indented blocks: $indented, headings: $headings, <pre>: $(count '<pre[ >]')"
           [ "$(count '<pre[ >]')" -eq $((indented + 1)) ] || { echo "pre count differs from indented blocks plus the fenced block"; exit 1; }
           [ "$(count '<(ul|ol|em|strong|del|blockquote|hr)[ >]')" -eq 0 ] || { echo "the rendered page has a list, emphasis, strike, quote or rule"; exit 1; }
@@ -198,14 +200,13 @@ jobs:
         run: |
           x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
           mkdir -p release && cd dist
-          tar -xzf "$x-linux-musl.tar.gz" "$x/config" "$x/BusyBox.txt" "$x/busybox.1" "$x/BusyBox.html" "$x/applets.txt" "$x/build-info.txt"
+          tar -xzf "$x.tar.gz" "$x/BusyBox.txt" "$x/busybox.1" "$x/BusyBox.html" "$x/applets.txt" "$x/build-info.txt"
           cd ..
-          cp "dist/$x/config" release/
           cp "dist/$x/BusyBox.txt" "dist/$x/busybox.1" "dist/$x/BusyBox.html" "dist/$x/applets.txt" release/
           cp "sources/busybox-$VERSION.tar.bz2" "sigs/busybox-$VERSION.tar.bz2.sig" release/
           ( cd release && sha256sum "busybox-$VERSION.tar.bz2" > "busybox-$VERSION.tar.bz2.sha256" )
           ( cd release && sha256sum BusyBox.txt busybox.1 BusyBox.html applets.txt > DOCS-SHA256SUMS )
-          ( cd dist && sha256sum "$x-linux-musl.tar.gz" "$n-linux-musl.tar.gz" > ../release/SHA256SUMS )
+          ( cd dist && sha256sum "$x.tar.gz" "$n.tar.gz" > ../release/SHA256SUMS )
           ls -l release
           {
             echo "Static musl builds of BusyBox $VERSION for Linux x86_64 and aarch64, built from the official"
@@ -233,6 +234,13 @@ jobs:
             grep -E '^(musl|gcc|toolchain packages|alpine image|docs):' "dist/$x/build-info.txt"
             echo '```'
             echo
+            echo "**Reference:** attached standalone as BusyBox.txt ($(wc -c < release/BusyBox.txt) bytes), busybox.1"
+            echo "($(wc -c < release/busybox.1) bytes), BusyBox.html ($(wc -c < release/BusyBox.html) bytes) and applets.txt;"
+            echo "the same files are inside each archive. Online:"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.txt"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/busybox.1"
+            echo "https://github.com/$GH_REPO/releases/download/v$VERSION/BusyBox.html"
+            echo
             echo "<details><summary>Applets ($(wc -l < release/applets.txt))</summary>"
             echo
             echo '```'
@@ -249,7 +257,7 @@ jobs:
       - name: Links (shared URL rule, before publishing)
         run: |
           x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
-          printf '%s\n' "$x-linux-musl.tar.gz" "$n-linux-musl.tar.gz" SHA256SUMS BusyBox.txt busybox.1 BusyBox.html applets.txt DOCS-SHA256SUMS "busybox-$VERSION.tar.bz2" "busybox-$VERSION.tar.bz2.sig" "busybox-$VERSION.tar.bz2.sha256" > assets.txt
+          printf '%s\n' "$x.tar.gz" "$n.tar.gz" SHA256SUMS BusyBox.txt busybox.1 BusyBox.html applets.txt DOCS-SHA256SUMS "busybox-$VERSION.tar.bz2" "busybox-$VERSION.tar.bz2.sig" "busybox-$VERSION.tar.bz2.sha256" > assets.txt
           . ./.github/url-check.sh
           ASSETS="$PWD/assets.txt" check_urls release-pre "$VERSION" docs/README.md README.md notes.md
       - name: Publish
@@ -262,14 +270,14 @@ jobs:
             gh release create "$tag" -R "$GH_REPO" --draft --verify-tag --title "BusyBox $VERSION (static musl)" --notes-file notes.md
           fi
           # Separate calls: one call uploads its files in parallel. SHA256SUMS
-          # goes last, so it never sits beside half-replaced archives.
+          # goes right after the archives it covers, and before everything else.
           x="busybox-$VERSION-x86_64-linux-musl"; n="busybox-$VERSION-aarch64-linux-musl"
-          gh release upload "$tag" -R "$GH_REPO" --clobber "dist/$x-linux-musl.tar.gz" "dist/$n-linux-musl.tar.gz"
+          gh release upload "$tag" -R "$GH_REPO" --clobber "dist/$x.tar.gz" "dist/$n.tar.gz"
           gh release upload "$tag" -R "$GH_REPO" --clobber release/SHA256SUMS
           gh release upload "$tag" -R "$GH_REPO" --clobber release/BusyBox.txt release/busybox.1 release/BusyBox.html release/applets.txt
           gh release upload "$tag" -R "$GH_REPO" --clobber release/DOCS-SHA256SUMS
           gh release upload "$tag" -R "$GH_REPO" --clobber "release/busybox-$VERSION.tar.bz2" "release/busybox-$VERSION.tar.bz2.sig" "release/busybox-$VERSION.tar.bz2.sha256"
-          latest="$(gh release list -R "$GH_REPO" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')"
+          latest="$(gh release list -R "$GH_REPO" --exclude-drafts --limit 20 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName' | head -1)"
           latest_flag=""
           if [ -n "$latest" ] && [ "$latest" != "$tag" ] && [ "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" != "$tag" ]; then
             latest_flag="--latest=false"

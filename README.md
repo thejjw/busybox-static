@@ -29,8 +29,9 @@ cd busybox-1.38.0-x86_64-linux-musl
 ./busybox tar -xf some.tar.xz
 ```
 
-The binary is fully static (musl) and needs no install. On exFAT or FAT the
-executable bit cannot be set, so copy it to a Linux filesystem first. The
+The binary is fully static (musl) and needs no install. Try it where it is
+first (exFAT mounts often show 0755 and it simply runs); if running fails with
+"Permission denied", copy it to a Linux filesystem that allows execution. The
 `README.md` inside the archive explains the rest: running applets, help,
 what this build includes and lacks, the example, license and source.
 
@@ -80,8 +81,8 @@ runner, and both architectures' docs and config are compared before a release.
 ## Constants
 
 `build.sh` compares the build against a few values that are fixed by hand.
-They are printed by a bootstrap run: `gh workflow run build.yml -f bootstrap=true`
-on a branch (the same runners as the matrix, both architectures), or
+They are printed by a bootstrap run: `gh workflow run build.yml --ref <branch>`
+`-f bootstrap=true` (the same runners as the matrix, both architectures), or
 `BOOTSTRAP=1 sh build.sh <version>` in a container; the run is red by design.
 Copy the printed values into `build.sh`. An upstream or Alpine bump is
 expected to break one of them; that is the point.
@@ -141,7 +142,9 @@ build log of the tagged run shows the source checks and smoke tests.
 ## License
 
 BusyBox is GPLv2. `sources/` is the unmodified upstream release tarball,
-redistributed under that license; it is the corresponding source for the
-binaries, and each archive carries the license text. `LICENSE.musl` is the MIT
+redistributed under that license; it is BusyBox's source for the
+binaries, and each archive carries the license text (the source of the
+statically linked musl and GCC runtime objects is not included; see
+docs/README.md). `LICENSE.musl` is the MIT
 notice of the musl the binary links. The scripts in this repository are
 MIT-licensed (`LICENSE`).

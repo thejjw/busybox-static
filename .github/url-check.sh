@@ -22,7 +22,7 @@
 check_urls() {
     mode="$1" version="$2"
     shift 2
-    repo_path="$(printf '%s' "$GITHUB_REPOSITORY")"
+    repo_path="$GITHUB_REPOSITORY"
     release_exists=0
     if [ "$mode" = compare ] && gh release view "v$version" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         release_exists=1
@@ -34,6 +34,10 @@ check_urls() {
         if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 -o /dev/null $range "$2"; then
             case "$1" in error) echo "error: $2 does not resolve"; status=1 ;; *) echo "warning: $2 does not resolve"; warn=$((warn + 1)) ;; esac
         fi
+    }
+    in_tree() {   # $1 = url, $2 = ref (main or vVERSION)
+        path="${1#*github.com/$repo_path/*/$2/}"
+        if [ -e "$path" ]; then echo "ok: $1 (in tree)"; else echo "error: $1: $path is not in the $2 checkout"; status=1; fi
     }
     for f in "$@"; do
         urls="$(grep -E -o 'https?://[^[:space:]<>"`]+' "$f" | sed -E 's/^[(`]+//')"
@@ -47,7 +51,7 @@ check_urls() {
             done
             case "$u" in
                 *"github.com/$repo_path/blob/main/"*|*"github.com/$repo_path/tree/main/"*) in_tree "$u" main ;;
-                *releases/latest/download/*|*"/v$version"*)
+                *releases/latest/download/*|*"/v$version/"*|*"/v$version")
                     case "$mode" in
                         compare) [ "$release_exists" = 1 ] && fetch warn "$u" ;;
                         release-pre)
